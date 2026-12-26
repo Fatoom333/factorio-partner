@@ -248,7 +248,7 @@ S.suite("build_ghosts", {
       row("iron-chest", 1, 50.5, 0.5)
       local job = build{ area = { left_top = { x = 40, y = -10 }, right_bottom = { x = 60, y = 10 } }, mode = "hand" }
       F.run(3)
-      S.eq(storage.reservations.areas.h1, { left_top = { x = 40, y = -10 }, right_bottom = { x = 60, y = 10 } })
+      S.eq(storage.reservations.areas.h1, { left_top = { x = 40, y = -10 }, right_bottom = { x = 60, y = 10 }, surface = 1 })
       S.okr(S.req("cancel", { job = job }, "h1"))
       S.eq(storage.reservations.areas.h1, nil)
       storage.reservations.areas.h2 = { left_top = { x = 55, y = 0 }, right_bottom = { x = 70, y = 5 } }

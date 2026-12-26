@@ -154,6 +154,10 @@ M.reflexes = {
       fire_near_own = { type = "bool", default = false },
     },
     check = function(id, entity, params, tick) M.check(id, entity, params, tick) end,
+    -- хозяин запретил стрельбу в настройках: перестать стрелять сразу
+    on_blocked = function(id, entity, params)
+      if entity ~= nil and entity.valid then stop(entity, C.body_state(id, entity)) end
+    end,
   },
 }
 

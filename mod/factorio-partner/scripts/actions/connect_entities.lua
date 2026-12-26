@@ -493,7 +493,7 @@ function M.start(task, ctx)
       end
       task.cn = cn
       task.progress_tick = ctx.tick
-      cn.missing = C.missing(h, cn.need)
+      cn.missing = C.missing(ctx, cn.need, task)
       if not cn.build then return done(cn) end
       local refused = spend_refused(task, cn)
       if refused ~= nil then return refused end
@@ -847,7 +847,7 @@ local function check_tick(cn, env, ctx, task)
   if cn.ci <= #cn.flat then return nil end
 
   cn.box, cn.parts = boxes_of(cn)
-  cn.missing = C.missing(ctx.entity, cn.need)
+  cn.missing = C.missing(ctx, cn.need, task)
   if cn.dry then return done(cn) end
   local refused = spend_refused(task, cn)
   if refused ~= nil then return refused end
@@ -966,7 +966,7 @@ function M.tick(task, ctx)
       return nil
     end
     if pre ~= false then return G.failed_with(pre, detail_of(cn)) end
-    cn.missing = C.missing(h, cn.need)
+    cn.missing = C.missing(ctx, cn.need, task)
     if next(cn.missing) ~= nil then
       return failed("no_items", "could not get the items for the path", G.with_supply(task, detail_of(cn)))
     end

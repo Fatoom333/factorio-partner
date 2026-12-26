@@ -20,6 +20,8 @@ import copy
 import math
 from typing import Any
 
+from . import address
+from . import ledger as L
 from . import validate as V
 
 PERM_VALUES = ("auto", "ask", "deny")
@@ -34,6 +36,7 @@ PERM_DEFAULTS: dict[str, str] = {
     "deconstruct_own": "auto",
     "deconstruct_owner": "ask",
     "set_recipe": "ask",
+    "rotate_owner": "ask",
     "chop": "auto",
     "smelt": "auto",
     "spend": "ask",
@@ -56,6 +59,7 @@ PERM_LABELS: dict[str, str] = {
     "deconstruct_own": "разбирать постройки помощников",
     "deconstruct_owner": "разбирать постройки хозяина",
     "set_recipe": "менять рецепт в машине хозяина",
+    "rotate_owner": "поворачивать постройки хозяина",
     "chop": "рубить деревья и бить камни",
     "smelt": "плавить в свободных печах хозяина",
     "spend": "тратить на одну стройку больше предела предметов",
@@ -94,7 +98,7 @@ _BUDGET: dict[str, tuple[int, int, int]] = {      # agents.budget.<key> -> (defa
 
 
 def _defaults() -> dict:
-    out: dict = {"perms": dict(PERM_DEFAULTS)}
+    out: dict = {"perms": dict(PERM_DEFAULTS), "helper_name": None}
     for (sec, key), (_kind, default, _lo, _hi) in _FIELDS.items():
         out.setdefault(sec, {})[key] = default
     out["agents"]["budget"] = {k: d for k, (d, _lo, _hi) in _BUDGET.items()}
@@ -130,6 +134,10 @@ def normalize(raw: Any) -> dict:
     if not isinstance(raw, dict):
         return out
     out["source"] = "mod"
+    name = raw.get("helper_name")
+    if isinstance(name, str) and name.strip():
+        # the helper name the owner set in the mod (partner-helper-name), as the mod shows it
+        out["helper_name"] = address.clean_name(name)
     perms = raw.get("perms")
     if isinstance(perms, dict):
         for k in PERM_DEFAULTS:
@@ -192,9 +200,9 @@ def perm_keys(field: str, v: Any) -> list[str]:
     return out
 
 
-def ask_suffix(keys: list[str]) -> str:
-    """What a question asks leave for, as the voice reads it to the owner."""
-    return " (разрешение: " + "; ".join(label(k) for k in keys) + ")"
+def perm_labels(keys: list[str]) -> str:
+    """What a question asks leave for, as the owner reads it: the labels of the keys."""
+    return "; ".join(label(k) for k in keys)
 
 
 def forbids_text(key: str) -> str:
@@ -203,16 +211,21 @@ def forbids_text(key: str) -> str:
 
 
 def brief_perms(settings: dict) -> dict:
-    """``partner_brief.perms``: only what is not ``auto`` (ask / deny) and the limits."""
+    """``partner_brief.perms``: only what is not ``auto`` (ask / deny) and the limits; ``how`` — how a
+    «спросить» goes and how long the owner's «да» lasts (ledger.LEAVE_TERMS, the one source)."""
     p = settings.get("perms") or {}
     return {"ask": sorted(k for k in PERM_DEFAULTS if p.get(k) == "ask"),
             "deny": sorted(k for k in PERM_DEFAULTS if p.get(k) == "deny"),
             "limits": dict(settings.get("limits") or {}),
             "source": settings.get("source", "default"),
-            "how": "ask — сначала вопрос хозяину (partner_ledger ask с order и perm — ключи, о которых "
-                   "спрашиваешь), после его «да» тот же вызов с approved:\"q<N>\" и order:\"o<N>\": «да» "
-                   "снимает только эти ключи и годится на 3 вызова за 30 минут; deny — не пытайся, скажи "
-                   "хозяину, что это запрещено в " + WHERE}
+            "how": "ask — сначала вопрос хозяину: partner_ledger ask с perm (ключи, о которых спрашиваешь), "
+                   "для отдельного действия ещё do и target (что и с чем сделать; пилот — своему телу, "
+                   "стратег — телу из to), для пакета — order; сервер сам пишет в начале вопроса, что "
+                   "разрешается и на сколько. После его «да» тот же вызов с approved:\"q<N>\" (и order, "
+                   "если вопрос о поручении): «да» снимает только эти ключи, только этому телу, этому "
+                   "действию и цели; отдельные действия: " + L.leave_terms_text("call") + "; пакет: "
+                   + L.leave_terms_text("package") + ". deny — не пытайся, скажи хозяину, что это "
+                   "запрещено в " + WHERE}
 
 
 def brief_chat(settings: dict) -> dict:

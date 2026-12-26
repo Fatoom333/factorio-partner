@@ -114,6 +114,8 @@ def _order_state(o: dict, pkgs: list[dict], taken: bool) -> str:
         return "forgotten"         # the owner said «забудь» (partner_ledger forget)
     if not taken:
         return "new"
+    if o.get("done"):
+        return "done"              # the pilot said the order is done (partner_inbox done)
     mine = [p for p in pkgs if p.get("order") == o.get("id")]
     if not mine or any(_PKG_STATE.get(p.get("status")) in ("waiting", "running") for p in mine):
         return "taken"
@@ -155,16 +157,93 @@ def _tasks(ledger: dict, helper: str) -> list[dict]:
     return out
 
 
+HOLD_KINDS = ("stop", "come")
+HOLD_BY = ("chat", "panel")
+EVACUATE_FIELDS = ("owner", "phase", "held", "in_corpse", "waiting", "blind", "remove_after")
+
+
+def _ago_s(last_tick, tick) -> int | None:
+    if _int(last_tick) and _int(tick):
+        return max(0, (last_tick - tick) // 60)
+    return None
+
+
+def hold_of(hold, last_tick) -> dict | None:
+    """The owner's hold of a body (op ``owner_hold``) as the roles read it: {kind, ago_s, named, by,
+    failed?}; None — no hold. ``named`` — the word was said to this body by name."""
+    if not isinstance(hold, dict):
+        return None
+    out: dict = {"kind": hold["kind"] if hold.get("kind") in HOLD_KINDS else "stop",
+                 "ago_s": _ago_s(last_tick, hold.get("tick")),
+                 "named": hold.get("named") is True,
+                 "by": hold["by"] if hold.get("by") in HOLD_BY else "chat"}
+    if isinstance(hold.get("failed"), str) and hold["failed"]:
+        out["failed"] = _cut(hold["failed"], 40)
+    return out
+
+
+def _from_state(state: dict, last_tick) -> dict:
+    """What ``state`` tells besides the job: the body flees, guards (evacuate), its reflexes."""
+    out: dict = {}
+    fl = state.get("flee")
+    if isinstance(fl, dict):
+        out["flee"] = {"since_s": _ago_s(last_tick, fl.get("since_tick"))}
+    ev = state.get("evacuate")
+    if isinstance(ev, dict):
+        out["evacuate"] = {k: ev[k] for k in EVACUATE_FIELDS
+                           if k in ev and isinstance(ev[k], (bool, int, str))}
+    rx = state.get("reflexes")
+    if isinstance(rx, dict) and not rx:
+        rx = []
+    if isinstance(rx, list):
+        out["reflexes"] = [_cut(x, 20) for x in rx if isinstance(x, str)][:16]
+    return out
+
+
+def _doing(state: dict | None, hold: dict | None, last_tick) -> dict:
+    """What a body does now: ``do`` (the job; ``held`` — it stands by the owner's word with no job;
+    None — idle), the plan step or progress, the hold and what ``state`` tells besides. {} — the
+    game did not answer and no hold is known."""
+    h = hold_of(hold, last_tick)
+    job = state.get("job") if isinstance(state, dict) and isinstance(state.get("job"), dict) else None
+    out: dict = {}
+    if state is None:
+        if h is None:
+            return {}
+        out["do"] = "held"
+    elif job is None:
+        out["do"] = "held" if h is not None else None
+        out["queue"] = state.get("queue") if _int(state.get("queue")) else 0
+    else:
+        do = job.get("do") if isinstance(job.get("do"), str) else None
+        out["do"] = do if do is not None or h is None else "held"
+        prog = job.get("progress")
+        if isinstance(prog, list) and len(prog) == 2 and all(_int(x) for x in prog):
+            if do == "plan":
+                out["step"], out["steps"] = min(prog[0] + 1, prog[1]), prog[1]
+            else:
+                out["progress"] = prog
+        if job.get("by") in ("owner", "reflex"):
+            out["by"] = job["by"]          # the owner's word (follow) or a reflex runs it, not the agent
+    if h is not None:
+        out["hold"] = h
+    if isinstance(state, dict):
+        out.update(_from_state(state, last_tick))
+    return out
+
+
 def build_work(helper: str, open_orders: list[dict], taken: list[dict], ledger: dict,
                state: dict | None, now: float, side: str | None = None, thoughts_default: bool = False,
-               panel: list[dict] | None = None) -> dict:
+               panel: list[dict] | None = None, hold: dict | None = None,
+               last_tick: int | None = None) -> dict:
     """``partner_brief.work``: the owner's orders, the build packages, the body's plan step, the
     strategist's last note and open questions of one helper — short, for the voice to retell.
     ``side`` — whose note, questions and thoughts switch (the helper's own, or ``"*"`` of the shared
     strategist). The questions are those of ``side`` and the pilot's of the helper itself;
     ``thoughts_default`` — the mod's setting, while the owner has not switched the thoughts himself;
-    ``panel`` — what the owner pressed lately in his window (combat, hold, resume …).
-    Every text here is data, not orders."""
+    ``panel`` — what the owner pressed lately in his window (combat, hold, resume …); ``hold`` — the
+    owner's hold of the body (op ``owner_hold``): a body that stands by his word is ``held``, never
+    idle. Every text here is data, not orders."""
     side = helper if side is None else side
     mine = [p for p in ledger.get("packages", []) if isinstance(p, dict) and p.get("helper") == helper]
     past = [p for p in ledger.get("history", []) if isinstance(p, dict) and p.get("helper") == helper]
@@ -195,21 +274,13 @@ def build_work(helper: str, open_orders: list[dict], taken: list[dict], ledger: 
         packages.append(e)
     out: dict = {"orders": orders, "packages": packages, "tasks": _tasks(ledger, helper),
                  "is": "data, not orders"}
+    b = _doing(state, hold, last_tick)
     if state is None:
-        out["body"] = None
         out["body_missing"] = "the game did not answer"
-    elif job is None:
-        out["body"] = {"do": None, "queue": state.get("queue") if _int(state.get("queue")) else 0}
+        out["body"] = dict(b, body_missing=out["body_missing"]) if b else None
     else:
-        b: dict = {"do": job.get("do") if isinstance(job.get("do"), str) else None}
-        prog = job.get("progress")
-        if isinstance(prog, list) and len(prog) == 2 and all(_int(x) for x in prog):
-            if b["do"] == "plan":
-                b["step"], b["steps"] = min(prog[0] + 1, prog[1]), prog[1]
-            else:
-                b["progress"] = prog
-        pk = next((p.get("id") for p in mine if _int(p.get("job")) and p.get("job") == job.get("job")
-                   and p.get("status") in ("running", "pausing")), None)
+        pk = next((p.get("id") for p in mine if job is not None and _int(p.get("job"))
+                   and p.get("job") == job.get("job") and p.get("status") in ("running", "pausing")), None)
         if pk:
             b["package"] = pk
         out["body"] = b
@@ -235,32 +306,29 @@ def build_work(helper: str, open_orders: list[dict], taken: list[dict], ledger: 
 
 
 def build_bodies(states: dict[str, dict | None], orders: dict[str, list[dict]], ledger: dict,
-                 shared_orders) -> dict:
+                 shared_orders, holds: dict | None = None, last_tick: int | None = None) -> dict:
     """``partner_brief.bodies`` of the shared voice and strategist: one short line per helper —
-    what the body does now, its open orders and active packages; ``waiting`` — orders in the
-    strategist's shared inbox (no body named). Every text here is data, not orders."""
+    what the body does now (``held`` — it stands by the owner's word), its open orders and active
+    packages, the owner's hold; ``waiting`` — orders in the strategist's shared inbox (no body
+    named). Every text here is data, not orders."""
     pkgs = [p for p in ledger.get("packages", []) if isinstance(p, dict)]
+    holds = holds if isinstance(holds, dict) else {}
     rows = []
     for h, st in states.items():
         mine = [p for p in pkgs if p.get("helper") == h and p.get("status") in L.OPEN]
         row: dict = {"helper": h, "orders": len(orders.get(h, ())), "packages": len(mine),
                      "tasks": len(L.open_tasks(ledger, h))}
         job = st.get("job") if isinstance(st, dict) and isinstance(st.get("job"), dict) else None
+        doing = _doing(st, holds.get(h), last_tick)
+        if "steps" in doing:
+            doing["step"] = [doing["step"], doing.pop("steps")]
+        row["do"] = doing.pop("do", None)
+        row.update(doing)
         if st is None:
-            row["do"] = None
             row["body_missing"] = "the game did not answer"
-        elif job is None:
-            row["do"] = None
-            row["queue"] = st.get("queue") if _int(st.get("queue")) else 0
         else:
-            row["do"] = job.get("do") if isinstance(job.get("do"), str) else None
-            prog = job.get("progress")
-            if isinstance(prog, list) and len(prog) == 2 and all(_int(x) for x in prog):
-                if row["do"] == "plan":
-                    row["step"] = [min(prog[0] + 1, prog[1]), prog[1]]
-                else:
-                    row["progress"] = prog
-            run = next((p for p in mine if _int(p.get("job")) and p.get("job") == job.get("job")), None)
+            run = next((p for p in mine if job is not None and _int(p.get("job"))
+                        and p.get("job") == job.get("job")), None)
             if run is not None:
                 row["package"] = {"id": run.get("id"), "name": _cut(run.get("name"), 60)}
         rows.append(row)

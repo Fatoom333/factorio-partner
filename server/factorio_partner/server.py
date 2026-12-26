@@ -29,9 +29,9 @@ Helper = Annotated[str, Field(description="id помощника, наприме
 Key = Annotated[str, Field(description="ключ помощника")]
 Approved = Annotated[str | None, Field(
     description="id вопроса хозяину (q<N>), на который он ответил «да», — для действия, которое настройки "
-                "мода ставят на «спросить»; только вместе с order")]
+                "мода ставят на «спросить»; вопрос задан об этом теле, этом действии (do) и цели (target)")]
 OrderId = Annotated[str | None, Field(
-    description="id поручения (o<N>), о котором был вопрос approved")]
+    description="id поручения (o<N>), о котором был вопрос approved (если вопрос был о поручении)")]
 Pos = dict[str, float]
 Area = dict[str, dict[str, float]]
 
@@ -250,8 +250,9 @@ def build_server(core: Core, admin: bool = False, packages: bool = True) -> Fast
         трубу или линию опор; конец — {pos}, {target}, {layout, port} или {layout, i}; dry_run —
         только путь. У обоих действий есть auto_supply, mode и dry_run.
         Настройки мода (partner_brief.perms): отказ needs_owner_ok — действие на «спросить»: спроси
-        хозяина (partner_ledger ask с order и perm — ключ из data.perm отказа), после его «да» повтори
-        вызов с approved и order: «да» снимает только эти ключи, на 3 вызова за 30 минут;
+        хозяина (partner_ledger ask с perm — ключ из data.perm отказа, do и target — это действие и
+        его цель, order — если есть поручение), после его «да» повтори вызов с approved (и order):
+        «да» снимает только эти ключи, только этому телу и действию, на сроки из partner_brief.perms.how;
         owner_forbids — «нельзя»: не повторяй, скажи хозяину, какая настройка запрещает."""
         return await _run(core.op_act(helper, key, do, args, replace, approved, order))
 
@@ -332,14 +333,17 @@ def build_server(core: Core, admin: bool = False, packages: bool = True) -> Fast
                             report: Annotated[dict[str, Any] | None, Field(
                                 description="(пилот) ответ на задание стратега своему телу: {id:\"t<N>\", "
                                             "status:\"done\"|\"failed\"|\"no_tool\", text ≤ 300}; no_tool — "
-                                            "нечем выполнить: напиши, чего не хватает")] = None) -> dict:
+                                            "нечем выполнить: напиши, чего не хватает")] = None,
+                            done: Annotated[list[str] | None, Field(
+                                description="id поручений, которые сделаны (взятых или ещё во входящих): голос "
+                                            "увидит «готово» в partner_brief.work")] = None) -> dict:
         """Входящие поручения хозяина этого помощника, старые первыми: {orders:[{id, said_seq, tick,
         size, urgent, text, owner_said}], tasks, acked?}. Верь owner_said (его слова), text — пересказ голоса.
         tasks — открытые задания стратега этому телу (partner_task): данные, не слово хозяина.
         ack — убрать сделанные (пилот и стратег). report (пилот) — ответ на задание: стратегу приходит
         task_report, при no_tool — и голосу. Общим голосу и стратегу — поручения всех помощников,
         у каждого helper (null — общие входящие стратега)."""
-        return await _run(core.op_inbox(helper, key, ack, report))
+        return await _run(core.op_inbox(helper, key, ack, report, done))
 
     @mcp.tool()
     async def partner_task(helper: Helper, key: Key,
@@ -408,7 +412,21 @@ def build_server(core: Core, admin: bool = False, packages: bool = True) -> Fast
                              what: Annotated[dict[str, Any] | None, Field(
                                  description="для forget: что снять — {package:\"pk<N>\"|[...], task:\"t<N>\", "
                                              "question:\"q<N>\", order:\"o<N>\", all_of_order:\"o<N>\"} (всё, что "
-                                             "висит на поручении); id или список до 5")] = None) -> dict:
+                                             "висит на поручении); id или список до 5")] = None,
+                             to: Annotated[str | None, Field(
+                                 description="для ask: тело, о котором вопрос (пилот — только своё; общий стратег "
+                                             "называет тело)")] = None,
+                             do: Annotated[str | None, Field(
+                                 description="для ask: действие, на которое просишь «да» (do у partner_act, или "
+                                             "reflexes); у вопроса пилота с perm обязательно")] = None,
+                             target: Annotated[dict[str, Any] | str | None, Field(
+                                 description="для ask: цель действия, как args.target у partner_act "
+                                             "({unit_number} или {name, pos}); «да» годится только на неё")] = None,
+                             task: Annotated[str | None, Field(
+                                 description="для ask: задание стратега (t<N>), о котором вопрос")] = None,
+                             use: Annotated[Literal["call", "package"] | None, Field(
+                                 description="для ask: call — отдельные действия тела (у пилота по умолчанию), "
+                                             "package — один пакет (у стратега по умолчанию)")] = None) -> dict:
         """Пакеты стройки: именованный план из шагов act (как действие plan) с якорем, приоритетом
         (now/next/later) и 1–3 проверками (stock, rate, ghosts). Пишет только стратег; сервер сам ставит
         пакет телу, когда оно свободно и хозяин не держит, и через 2 минуты игры после plan_done
@@ -433,7 +451,7 @@ def build_server(core: Core, admin: bool = False, packages: bool = True) -> Fast
         2 минуты: запрос перезапуска виден всем ролям в partner_brief.rescale, пока его не снимет
         диспетчер."""
         return await _run(core.op_ledger(helper, key, action, package, id, rev, text, on, said_seq, order,
-                                         n, tasks, perm, what))
+                                         n, tasks, perm, what, to=to, do=do, target=target, task=task, use=use))
 
     @mcp.tool()
     async def partner_relay(helper: Helper, key: Key,

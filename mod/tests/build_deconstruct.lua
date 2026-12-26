@@ -54,7 +54,7 @@ S.suite("build_deconstruct", {
       local outside = C.chest({ x = 40.5, y = 0.5 }, {})
       local job = decon{ area = AREA }
       F.run(2)
-      S.eq(storage.reservations.areas.h1, AREA, "область занята на время задачи")
+      S.eq(storage.reservations.areas.h1, { left_top = AREA.left_top, right_bottom = AREA.right_bottom, surface = 1 }, "область занята на время задачи")
       local d, kind = F.wait(job)
       S.eq(kind, "job_done", S.dump(d))
       S.eq(d.detail, { removed = 3, got = { ["iron-chest"] = 2, ["wooden-chest"] = 1 } })

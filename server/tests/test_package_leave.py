@@ -77,8 +77,8 @@ async def answer(core, fake, qid, text="да, бери"):
     return (await core.op_order("h1", VKEY, ev["seq"], text, "large", answer_to=qid))["order"]
 
 
-async def ask(core, text="можно взять схемы из сундука у печей?", order=None):
-    return (await core.op_ledger("h1", SKEY, "ask", text=text, order=order))["question"]
+async def ask(core, text="можно взять схемы из сундука у печей?", order=None, perm="take_chests"):
+    return (await core.op_ledger("h1", SKEY, "ask", text=text, order=order, perm=perm))["question"]
 
 
 # ---------------------------------------------------------------- texts of refusals

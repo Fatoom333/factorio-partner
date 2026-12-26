@@ -176,6 +176,20 @@ package.path = mod_dir .. "/?.lua;" .. mod_dir .. "/?/init.lua;" .. tests_dir ..
 local searchers = package.searchers or package.loaders
 for i = #searchers, 2, -1 do table.remove(searchers, i) end
 searchers[2] = searcher
+-- как в игре: require работает только при загрузке файла, а не из функции мода во время игры
+local real_require = require
+function require(name)
+  for level = 2, 3 do
+    local info = debug.getinfo(level, "S")
+    if info ~= nil and info.what ~= "C" then
+      if info.what ~= "main" and info.source:sub(1, 3) == "@__" then
+        error("Require can't be used outside of control.lua parsing.", 2)
+      end
+      break
+    end
+  end
+  return real_require(name)
+end
 __fp_test_env = { mod_dir = mod_dir, tests_dir = tests_dir, read = read, mod_name = mod_name }
 """
 

@@ -246,7 +246,7 @@ async def test_own_voice_forgets_only_its_body(core, fake, body, home):
     own_keys(home)
     await core.op_brief("h1", OWN_V)
     await core.op_brief("h1", OWN_S)
-    p2 = (await core.op_ledger("h2", P2, "ask", text="можно взять уголь?"))["question"]
+    p2 = (await core.op_ledger("h2", P2, "ask", text="можно взять уголь?", do="extract"))["question"]
     seq = owner_said(fake, "забудь")
     e = await refused(core.op_ledger("h1", OWN_V, "forget", said_seq=seq, what={"question": p2["id"]}))
     assert e.code == "not_found"
@@ -257,8 +257,10 @@ async def test_own_voice_forgets_only_its_body(core, fake, body, home):
 async def test_strategist_question_is_said_in_chat_by_the_server(core, fake, body):
     await register(core)
     n = len(fake.mod.requests)
-    out = await core.op_ledger("h1", SKEY, "ask", text="ставить печи [item=iron-plate] у [gps=10,20] "
-                                                       "[color=red]шины[/color]?")
+    # the owner must read every word he answers: rich text the chat drops is refused, a place stays
+    e = await refused(core.op_ledger("h1", SKEY, "ask", text="ставить печи [item=iron-plate] у [gps=10,20]?"))
+    assert e.code == "bad_args" and "[gps" in e.text and says(fake, n) == []
+    out = await core.op_ledger("h1", SKEY, "ask", text="ставить печи у [gps=10,20] шины?")
     assert out["in_chat"] is True
     assert says(fake, n) == ["ставить печи у [gps=10,20] шины?"]
     assert [r["args"].get("as") for r in fake.mod.requests[n:] if r.get("op") == "say"] == ["Стратег"]
@@ -285,12 +287,15 @@ async def test_quiet_question_does_not_wake_the_voice(core, fake, body):
 async def test_pilot_question_is_said_under_its_body(core, fake, body):
     await register(core)
     n = len(fake.mod.requests)
-    out = await core.op_ledger("h2", P2, "ask", text="можно взять уголь из сундука?", perm=["take_chests"])
+    out = await core.op_ledger("h2", P2, "ask", text="можно взять уголь из сундука?", perm=["take_chests"],
+                               do="collect")
     assert out["in_chat"] is True
     said = [r for r in fake.mod.requests[n:] if r.get("op") == "say"]
     assert len(said) == 1 and said[0]["helper"] == "h2"
-    assert said[0]["args"]["text"].startswith("можно взять уголь из сундука?")
-    assert not said[0]["args"]["text"].startswith("Стратег")
+    # what is allowed comes first, the pilot's words last
+    assert said[0]["args"]["text"].startswith("Разрешить Claude h2: брать из свободных сундуков хозяина")
+    assert said[0]["args"]["text"].endswith("можно взять уголь из сундука?")
+    assert "as" not in said[0]["args"]
 
 
 async def test_failed_chat_wakes_the_voice_to_ask(core, fake, body):
@@ -332,7 +337,7 @@ async def test_strategist_hears_the_owner_only_while_it_asks(core, fake, body):
 
 async def test_pilot_question_does_not_open_the_chat_to_the_strategist(core, fake, body):
     await register(core)
-    await core.op_ledger("h1", P1, "ask", text="можно взять уголь?")
+    await core.op_ledger("h1", P1, "ask", text="можно взять уголь?", do="extract")
     owner_said(fake, "да")
     # the own strategist of h1 is not asking: no player_said for it (shared: scope "*")
     assert await events(core, "h1", SKEY, "player_said") == []
@@ -344,7 +349,8 @@ async def test_strategist_answers_its_question_and_the_yes_gives_leave(core, fak
     await register(core)
     seq = owner_said(fake, "принеси схемы")
     o = (await core.op_order("h1", VKEY, seq, "схемы", "large"))["order"]
-    q = (await core.op_ledger("h1", SKEY, "ask", text="взять схемы из сундука?", order=o["id"]))["question"]
+    q = (await core.op_ledger("h1", SKEY, "ask", text="взять схемы из сундука?", order=o["id"],
+                              perm="take_chests"))["question"]
     yes = owner_said(fake, "да, бери")
     out = await core.op_ledger("h1", SKEY, "answer", id=q["id"], said_seq=yes)
     assert out["question"]["status"] == "answered" and out["question"]["said"] == "да, бери"
@@ -375,7 +381,7 @@ async def test_answer_refusals(core, fake, body):
     await register(core)
     before = owner_said(fake, "да")
     sq = (await core.op_ledger("h1", SKEY, "ask", text="ставить печи?"))["question"]
-    pq = (await core.op_ledger("h1", P1, "ask", text="можно взять уголь?"))["question"]
+    pq = (await core.op_ledger("h1", P1, "ask", text="можно взять уголь?", do="extract"))["question"]
     yes = owner_said(fake, "да")
     # the voice cannot answer for the strategist, with its words or with the owner's
     assert (await refused(core.op_ledger("h1", VKEY, "answer", id=sq["id"], said_seq=yes))).code == "not_allowed"
@@ -481,7 +487,7 @@ async def test_a_yes_meant_for_another_question_gives_no_leave(core, fake, body)
     await register(core)
     o, q1 = await leave_question(core, fake)
     q2 = (await core.op_ledger("h1", P1, "ask", text="можно взять уголь?", perm=["take_chests"],
-                               order=o["id"]))["question"]
+                               order=o["id"], do="collect"))["question"]
     yes = owner_said(fake, "да")                # said after q2: the owner answers the pilot
     e = await refused(core.op_ledger("h1", SKEY, "answer", id=q1["id"], said_seq=yes))
     assert e.code == "bad_args" and "another line" in e.text
@@ -508,9 +514,19 @@ async def test_the_voices_line_between_unbinds_the_answer(core, fake, body):
     yes = owner_said(fake, "да")
     e = await refused(core.op_ledger("h1", SKEY, "answer", id=q["id"], said_seq=yes))
     assert e.code == "bad_args" and "another line" in e.text
-    # the voice, who heard the whole chat, still decides
-    out = await core.op_order("h1", VKEY, yes, "да", "large", answer_to=q["id"])
-    assert out["order"]["answer_to"] == q["id"]
+    # the voice is held to the same: its own line came between, the «да» may be for it
+    e = await refused(core.op_order("h1", VKEY, yes, "да", "large", answer_to=q["id"]))
+    assert e.code == "bad_args" and "another line" in e.text
+    assert L.find_question(core.ledger().data(), q["id"], [R.SHARED])[1]["status"] == "open"
+
+
+async def test_the_voice_answers_a_leave_question_only_with_the_first_message(core, fake, body):
+    await register(core)
+    o, q = await leave_question(core, fake)
+    owner_said(fake, "погоди")
+    yes = owner_said(fake, "да")
+    e = await refused(core.op_order("h1", VKEY, yes, "да", "large", answer_to=q["id"]))
+    assert e.code == "bad_args" and "first message" in e.text
 
 
 async def test_a_reminder_of_another_question_unbinds_the_answer(core, fake, body, monkeypatch):
@@ -564,7 +580,8 @@ async def test_forget_all_of_an_order_takes_back_the_owners_yes(core, fake, body
     await register(core)
     o, q = await answered_leave(core, fake)
     d = core.ledger().data()
-    assert L.call_leave_problem(d, [R.SHARED], q["id"], o["id"]) is None
+    leave = {"approved": q["id"], "order": o["id"]}
+    assert L.leave_problem(d, R.SHARED, leave, None) is None
     out = await core.op_ledger("h1", VKEY, "forget", said_seq=owner_said(fake, "забудь, не надо"),
                                what={"all_of_order": o["id"]})
     got = {x["id"]: x for x in out["forgot"]}
@@ -572,7 +589,7 @@ async def test_forget_all_of_an_order_takes_back_the_owners_yes(core, fake, body
     d = core.ledger().data()
     qq = L.find_question(d, q["id"], [R.SHARED])[1]
     assert qq["status"] == "withdrawn" and qq["revoked"] is True and qq["said"] == "да, бери"
-    assert "снял" in L.call_leave_problem(d, [R.SHARED], q["id"], o["id"])
+    assert "снял" in L.leave_problem(d, R.SHARED, leave, None)
     e = await refused(core.op_ledger("h1", SKEY, "put", pkg(TAKE, order=o["id"], approved=q["id"])))
     assert e.code == "bad_args" and "снял" in e.text
 
@@ -587,7 +604,8 @@ async def test_forget_names_an_answered_question(core, fake, body):
 
 async def test_forget_never_takes_back_a_yes_said_after_it(core, fake, body):
     await register(core)
-    o, q = await leave_question(core, fake)
+    o = (await core.op_order("h1", VKEY, owner_said(fake, "бери схемы"), "схемы", "large"))["order"]
+    q = (await core.op_ledger("h1", SKEY, "ask", text="ставить печи?", order=o["id"]))["question"]
     no = owner_said(fake, "забудь")
     # the voice is slow: the owner changed his mind and said «да» after the «забудь»
     await core.op_order("h1", VKEY, owner_said(fake, "да, бери"), "да", "large", answer_to=q["id"])
@@ -615,7 +633,7 @@ async def test_rule_remove_wants_a_message_after_the_load(core, fake, body):
 async def test_one_message_answers_one_question_across_processes(core, fake, body):
     await register(core)
     q1 = (await core.op_ledger("h1", SKEY, "ask", text="ставить печи?"))["question"]
-    q2 = (await core.op_ledger("h1", P1, "ask", text="можно взять уголь?"))["question"]
+    q2 = (await core.op_ledger("h1", P1, "ask", text="можно взять уголь?", do="extract"))["question"]
     yes = owner_said(fake, "да")
     await core.op_ledger("h1", SKEY, "answer", id=q1["id"], said_seq=yes)
     core._answer_used.clear()                 # another server process: its memory never saw it

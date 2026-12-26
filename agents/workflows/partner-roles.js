@@ -35,7 +35,7 @@ const PILOT_MODELS = ['sonnet', 'haiku']
 const STRATEGIST_MODELS = ['sonnet', 'opus']
 const HELPERS_RESCALE_MAX = 5
 const TASKS_MAX = 5
-const TASK_TEXT_MAX = 300
+const TASK_TEXT_MAX = 200
 
 function promptOf(entry) {
   return entry && typeof entry === 'object' && typeof entry.prompt === 'string' && entry.prompt ? entry.prompt : null
@@ -136,7 +136,7 @@ function cursorOf(text, prev) {
 }
 
 // «Масштаб: <n>» и «Задания: <JSON>» из итога смены, закрытой по brief.rescale. Это слова агента, то есть данные:
-// n зажимается в 1..5, из заданий берутся только to и text (строки, text ≤ 300), заданий не больше 5.
+// n зажимается в 1..5, из заданий берутся только to и text (строки, text ≤ 200), заданий не больше 5.
 // Диспетчер сверяет их с partner_rescale{action:"get"}.
 function rescaleOf(text) {
   const m = /^Масштаб:\s*(\d{1,2})\b/im.exec(text || '')

@@ -7,7 +7,9 @@
 --   guard(helper, v, old, ctx)  — последняя проверка до записи набора (v = nil — тип уходит из набора):
 --                                 ошибка отменяет весь вызов, прежний набор остаётся;
 --   on_set(helper, v, old, ctx) — набор принят и записан (под pcall): снять своё состояние заново и т.п.;
---   on_unset(helper, old)       — тип ушёл из набора или помощник удалён (под pcall).
+--   on_unset(helper, old)       — тип ушёл из набора или помощник удалён (под pcall);
+--   on_blocked(helper, entity, params) — хозяин запретил тип в настройках (под pcall): снять то, что
+--                                 рефлекс делает сам (стрельбу и т.п.).
 -- Поле once = true — тип бывает в наборе не больше одного раза (у него одно состояние на помощника).
 -- `reflexes{set:[{type, ...параметры}]}` — полная замена набора помощника, параметры проверяются
 -- по schema типа; `reflexes{}` без `set` ничего не меняет и возвращает текущий набор. storage.reflexes[helper] = { {type=..., ...}, ... }.
@@ -18,10 +20,17 @@
 -- не к телу, поэтому переживает смерть и возрождение, перезагрузку сейва и возврат
 -- тела-игрока (пока тела нет, проверки просто не идут). Сбрасывает его только `helper_remove`
 -- (M.forget, зовёт ядро) — и, конечно, новый вызов `reflexes{set}`.
+--
+-- Запрет на ходу: у типов с разрешением (M.PERM) настройка читается перед каждой проверкой. «Нельзя» —
+-- check не зовётся, задачи этого рефлекса (req "reflex:<type>") снимаются, а громкое
+-- reflex_blocked{type, perm, text} уходит один раз на (помощник, тип), пока настройка не сменится.
+-- Сам набор не меняется: снимут запрет — рефлекс снова работает.
 local err = require("scripts.core.err")
 local schema = require("scripts.core.schema")
 local registry = require("scripts.core.registry")
 local perms = require("scripts.core.perms")
+local events = require("scripts.core.events")
+local jobs = require("scripts.core.jobs")
 
 local M = {}
 
@@ -151,6 +160,52 @@ function M.forget(helper)
   for _, old in ipairs(M.get(helper) or {}) do call_hook(old.type, "on_unset", helper, old) end
   if type(storage.reflexes) == "table" then storage.reflexes[helper] = nil end
   if type(storage.reflex_leave) == "table" then storage.reflex_leave[helper] = nil end
+  if type(storage.reflex_blocked) == "table" then storage.reflex_blocked[helper] = nil end
+end
+
+--- Тип t запрещён в настройках мода прямо сейчас? → ключ разрешения │ nil.
+function M.denied(t)
+  local key = M.PERM[t]
+  if key ~= nil and perms.get(key) == "deny" then return key end
+  return nil
+end
+
+--- Снять задачи рефлекса t у помощника (активную и в очереди).
+local function cancel_jobs(helper, entity, t)
+  local req = "reflex:" .. t
+  local ids = {}
+  local q = jobs.queue_of(helper, false)
+  if q == nil then return end
+  if q.active ~= nil and q.active.req == req then ids[#ids + 1] = q.active.job end
+  for _, task in ipairs(q.queue or {}) do
+    if task.req == req then ids[#ids + 1] = task.job end
+  end
+  for _, id in ipairs(ids) do
+    pcall(jobs.op_cancel, { job = id }, { helper_id = helper, entity = entity })
+  end
+end
+
+--- Рефлекс запрещён: один раз на (помощник, тип) — событие, снять его задачи и то, что он делает сам.
+local function blocked(helper, entity, params, key)
+  if type(storage.reflex_blocked) ~= "table" then storage.reflex_blocked = {} end
+  local b = storage.reflex_blocked[helper] or {}
+  storage.reflex_blocked[helper] = b
+  if b[params.type] then return end
+  b[params.type] = true
+  cancel_jobs(helper, entity, params.type)
+  call_hook(params.type, "on_blocked", helper, entity, params)
+  local perm = (key:gsub("^perm%-", ""))
+  events.emit(helper, "reflex_blocked", {
+    type = params.type, perm = perm, text = "запрещено в настройках мода: " .. perms.label(key),
+  }, { loud = true })
+end
+
+local function unblocked(helper, t)
+  local all = storage.reflex_blocked
+  local b = type(all) == "table" and all[helper] or nil
+  if b == nil or not b[t] then return end
+  b[t] = nil
+  if next(b) == nil then all[helper] = nil end
 end
 
 --- Набор рефлексов помощника (копия не делается — только для чтения) или nil.
@@ -169,7 +224,13 @@ function M.run(tick)
       if rec then
         for _, params in ipairs(set) do
           local def = M.types[params.type]
-          if def then
+          local deny = def and M.denied(params.type)
+          if deny then
+            local okb, eb = pcall(blocked, helper, entity, params, deny)
+            if not okb then err.count_module_error("reflex " .. tostring(params.type) .. " blocked", eb) end
+            if not entity.valid then break end
+          elseif def then
+            unblocked(helper, params.type)
             local ok, e = pcall(def.check, helper, entity, params, tick)
             if not ok then
               err.count_module_error("reflex " .. tostring(params.type), e) -- hello.module_errors (EVENTS.md «Рефлексы v1»)

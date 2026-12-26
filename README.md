@@ -303,6 +303,7 @@ even if the owner said "yes").
 | `perm-superforced` | ask | a blueprint that demolishes obstacles (`force:"superforced"`) |
 | `perm-deconstruct-own` | auto | dismantle the helpers' buildings, change recipes in their machines |
 | `perm-deconstruct-owner` | ask | dismantle the owner's buildings |
+| `perm-rotate-owner` | ask | rotate the owner's buildings |
 | `perm-set-recipe` | ask | change the recipe in an owner's machine |
 | `perm-chop` | auto | chop trees, mine rocks (ore is always allowed) |
 | `perm-smelt` | auto | smelt in the owner's free furnaces |
@@ -317,6 +318,8 @@ even if the owner said "yes").
 
 | setting | default | what it does |
 |---|---|---|
+| `owner` | empty | name of the player whose words are orders; empty means the first player of the save. If you play on someone else's save and the helper ignores you, put your name here |
+| `helper-name` | Claude | the helper's name in the game: this is how you address it |
 | `helpers` | 1 (1..5) | how many helpers to start |
 | `pilot-model`, `strategist-model` | sonnet | pilot model (sonnet, haiku) and strategist model (sonnet, opus) |
 | `thoughts` | off | show the strategist's thoughts in chat by default |
@@ -327,6 +330,14 @@ even if the owner said "yes").
 | `turret-standoff`, `turret-gap` | on, 3 (1..10) | the refueller stands behind the turret line, no closer than the gap |
 | `answer-every` | on | the voice answers every owner message |
 | `reply-lines` | 2 (1..6) | the voice answers in at most this many lines |
+
+Server environment variables (optional; `agents/launch.py` passes them on):
+
+| variable | what it sets |
+|---|---|
+| `FP_SAVE_NAME` | save name for the owner's rules, memory and build packages. Without it and without a forge profile all saves share one folder, `default`, so give each save its own name |
+| `FP_NOTES_DIR` | folder for those records; `save-notes` inside the data folder `FP_HOME` by default |
+| `FP_BUDGET_FILE` | JSON file with the plan limit usage: helpers slow down in time ([MCP](docs/MCP.md), "Сторож лимита"); without it the watchdog is off |
 
 Contracts: [PROTOCOL](docs/PROTOCOL.md) (the `settings` operation, the `owner_ok` field, the `owner_forbids`
 and `needs_owner_ok` codes), [ACTIONS](docs/ACTIONS.md) ("Разрешения хозяина"), [MCP](docs/MCP.md).

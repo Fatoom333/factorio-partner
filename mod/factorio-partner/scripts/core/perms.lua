@@ -16,6 +16,7 @@ local err = require("scripts.core.err")
 local owner = require("scripts.core.owner")
 local util = require("scripts.core.util")
 local target = require("scripts.core.target")
+local nameplate = require("scripts.core.nameplate")
 
 local M = {}
 
@@ -30,6 +31,7 @@ M.PERMS = {
   { "superforced", "ask", "Сверхсильная стройка" },
   { "deconstruct-own", "auto", "Разбирать свои постройки" },
   { "deconstruct-owner", "ask", "Разбирать постройки хозяина" },
+  { "rotate-owner", "ask", "Поворачивать постройки хозяина" },
   { "set-recipe", "ask", "Менять рецепт в машинах хозяина" },
   { "chop", "auto", "Рубить деревья и камни" },
   { "smelt", "auto", "Плавить в печах хозяина" },
@@ -145,7 +147,9 @@ end
 function M.snapshot()
   local perms = {}
   for _, p in ipairs(M.PERMS) do perms[p[1]:gsub("%-", "_")] = M.get(p[1]) end
+  local okn, name = pcall(nameplate.display_name, "h1")
   return {
+    helper_name = (okn and type(name) == "string") and name or nil,
     perms = perms,
     limits = { spend = M.limit("spend"), far = M.limit("far") },
     agents = M.agents(),
@@ -216,8 +220,13 @@ end
 --- Действие (имя или модуль) и его проверенные аргументы → код, текст, данные │ nil.
 function M.check(action, args, ctx)
   local mod = action
-  if type(mod) ~= "table" or type(mod.perms) ~= "function" then return nil end
-  local keys = mod.perms(args or {}, ctx)
+  if type(mod) ~= "table" then return nil end
+  if ctx == nil or ctx.perm_gate ~= true then return nil end
+  local keys = {}
+  if type(mod.perms) == "function" then
+    for _, k in ipairs(mod.perms(args or {}, ctx) or {}) do M.add(keys, k) end
+  end
+  M.far_keys(args, ctx, keys)
   return M.refusal(keys, ctx)
 end
 
@@ -243,16 +252,80 @@ end
 
 -- ------------------------------------------------------------------ помощники для действий
 
---- Постройку поставил игрок (у LuaEntity.last_user есть игрок), а не помощник.
+-- «Свои» постройки помощников: storage.own_built = {[unit_number] = helper_id}. Запись делает тот, кто
+-- поставил постройку (place, постройка своего призрака руками или дронами, возврат после охраны).
+-- Всё остальное своей силы — хозяйское: поставленное игроком, сценарием, другим модом, а также
+-- постройки помощников из старых сейвов без записи (безопасная сторона: на них — разрешения хозяина).
+-- Номер unit_number в сейве не повторяется, поэтому запись исчезнувшей постройки ничего не путает.
+
+local function own_table(create)
+  local t = storage and storage.own_built
+  if type(t) ~= "table" then
+    if not create or storage == nil then return nil end
+    t = {}
+    storage.own_built = t
+  end
+  return t
+end
+
+local function unit_of(e)
+  local ok, u = pcall(function() return e.valid and e.unit_number or nil end)
+  if ok and type(u) == "number" then return u end
+  return nil
+end
+
+--- Записать постройку e как поставленную помощником helper_id.
+function M.mark_own(e, helper_id)
+  if e == nil or helper_id == nil then return end
+  local u = unit_of(e)
+  if u == nil then return end
+  own_table(true)[u] = helper_id
+  script.register_on_object_destroyed(e) -- снесёт хозяин, дрон или враг — запись уйдёт (on_object_destroyed)
+end
+
+function M.on_object_destroyed(e)
+  if e.type == defines.target_type.entity then M.forget_own(e.useful_id) end
+end
+
+--- Забыть запись о постройке (её разобрали или она стала хозяйской).
+function M.forget_own(unit_number)
+  local t = own_table(false)
+  if t ~= nil and unit_number ~= nil then t[unit_number] = nil end
+end
+
+--- Кто из помощников поставил постройку с номером unit (id) или nil.
+function M.own_unit(unit)
+  local t = own_table(false)
+  if t == nil or unit == nil then return nil end
+  return t[unit]
+end
+
+--- Кто из помощников поставил постройку e (id) или nil.
+function M.own_by(e)
+  if e == nil then return nil end
+  local t = own_table(false)
+  local u = unit_of(e)
+  if t == nil or u == nil then return nil end
+  return t[u]
+end
+
+--- Постройка хозяйская: своей силы (не neutral и не враг) и без записи помощника в storage.own_built.
+--- Последний строитель (last_user) не решает: постройку, поставленную скриптом заново, он теряет.
 function M.owner_built(e)
   if e == nil then return false end
-  local ok, v = pcall(function() return e.valid and e.last_user ~= nil end)
+  local ok, v = pcall(function()
+    if not e.valid then return false end
+    local f = e.force
+    local fname = type(f) == "string" and f or (f and f.name)
+    if fname == nil or fname == "neutral" or fname == "enemy" then return false end
+    return M.own_by(e) == nil
+  end)
   return ok and v == true
 end
 
---- Ключи разбора (deconstruct, mine{target}) сущности e, добавляются в keys: постройка игрока
---- (last_user) — хозяйская, остальные своей силы — помощников; деревья и камни (сила neutral) — как
---- добыча деревьев; руда — всегда можно.
+--- Ключи разбора (deconstruct, mine{target}) сущности e, добавляются в keys: постройка с записью
+--- помощника (storage.own_built) — своя, остальные своей силы — хозяйские; деревья и камни (сила
+--- neutral) — как добыча деревьев; руда — всегда можно.
 function M.dig_keys(e, keys)
   keys = keys or {}
   if e == nil or e.valid == false or e.type == "resource" then return keys end
@@ -278,6 +351,56 @@ function M.find(ctx, t)
   end)
   if ok and e ~= nil and e.valid then return e end
   return nil
+end
+
+local function is_pos(p)
+  return type(p) == "table" and type(p.x) == "number" and type(p.y) == "number"
+end
+
+-- Поля аргументов, в которых действие называет место, куда пойдёт тело.
+local POS_FIELDS = { "to", "anchor", "center", "near", "pos", "from" }
+
+--- Места, куда эти аргументы уведут тело: точки, центр области, цели (найденные или их pos);
+--- на один уровень вглубь — from/to вида {pos} │ {target} (connect_entities).
+local function places_of(args, ctx, out, depth)
+  if type(args) ~= "table" then return out end
+  for _, k in ipairs(POS_FIELDS) do
+    local p = args[k]
+    if is_pos(p) then
+      out[#out + 1] = p
+    elseif type(p) == "table" and depth == 0 then
+      places_of(p, ctx, out, 1)
+    end
+  end
+  local a = args.area
+  if type(a) == "table" and is_pos(a.left_top) and is_pos(a.right_bottom) then
+    out[#out + 1] = { x = (a.left_top.x + a.right_bottom.x) / 2, y = (a.left_top.y + a.right_bottom.y) / 2 }
+  end
+  local t = args.target
+  if type(t) == "table" then
+    local e = M.find(ctx, t)
+    local ok, p = pcall(function() return e and e.position end)
+    if ok and p ~= nil then
+      out[#out + 1] = { x = p.x or p[1], y = p.y or p[2] }
+    elseif is_pos(t.pos) then
+      out[#out + 1] = t.pos
+    end
+  end
+  return out
+end
+
+--- Добавить perm-walk-far в keys, если хоть одно место из аргументов дальше предела от хозяина.
+--- Общая проверка гейта для всех действий (walk, approach, collect, mine{near}, стройка и др.).
+function M.far_keys(args, ctx, keys)
+  keys = keys or {}
+  if ctx == nil or ctx.perm_gate ~= true then return keys end
+  for _, p in ipairs(places_of(args, ctx, {}, 0)) do
+    if M.too_far(ctx, p) then
+      M.add(keys, "perm-walk-far")
+      break
+    end
+  end
+  return keys
 end
 
 --- Точка pos дальше предела от хозяина (хозяин в игре, на той же поверхности)?

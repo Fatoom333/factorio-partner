@@ -256,3 +256,18 @@ async def test_sleeping_voice_wakes_on_budget_low(bcore, fake, bfile):
     write(bfile, five=90)
     w = await asyncio.wait_for(bcore.op_wait("h1", VKEY, 20, True), 5)
     assert [e["kind"] for e in w["events"]] == ["budget_low"] and not w["timed_out"]
+
+
+async def test_voice_hears_the_first_threshold_in_the_owners_words(bcore, fake, bfile):
+    await bcore.op_wait("h1", VKEY, 0)
+    write(bfile, five=72)
+    await bcore.op_state("h1", KEY)
+    ev = (await bcore.op_wait("h1", VKEY, 0))["events"]
+    assert [e["kind"] for e in ev] == ["budget_low"] and ev[0]["data"]["level"] == "strategist_off"
+    assert "после сброса" in ev[0]["data"]["text"]
+    write(bfile, five=90)
+    await bcore.op_state("h1", KEY)                                    # the next level warns again
+    ev = (await bcore.op_wait("h1", VKEY, 0))["events"]
+    assert [e["data"]["level"] for e in ev] == ["voice_only"]
+    await bcore.op_state("h1", KEY)
+    assert (await bcore.op_wait("h1", VKEY, 0))["events"] == []

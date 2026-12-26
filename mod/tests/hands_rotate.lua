@@ -6,6 +6,8 @@ local function job_of(d, args) return S.okr(C.act(d, args)).job end
 
 local function belt(pos, force)
   local e = C.chest(pos, {})
+  -- своя постройка помощника: поворот без разрешения хозяина
+  require("scripts.core.perms").mark_own(e, "h1")
   rawset(e, "supports_direction", true)
   rawset(e, "rotatable", true)
   rawset(e, "direction", 4)

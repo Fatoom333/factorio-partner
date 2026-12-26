@@ -19,6 +19,8 @@ local err = require("scripts.core.err")
 local inv = require("scripts.lib.inventory")
 local G = require("scripts.lib.getitems")
 local armor = require("scripts.lib.armor")
+local util = require("scripts.core.util")
+local reserve = require("scripts.core.reserve")
 
 local M = {}
 M.name = "insert"
@@ -29,6 +31,18 @@ M.schema = {
   quality = { type = "string", max = 50 },
 }
 
+--- Разрешения хозяина (scripts/core/perms.lua): сама вставка из карманов их не задевает, а
+--- автоснабжение (auto_supply) добывает недостающее так же, как get_items: может взять из склада
+--- хозяина. Ключи даёт движок снабжения; нет его ответа — осторожно, ключ сундуков.
+function M.perms(a, ctx)
+  if not a.auto_supply then return {} end
+  if type(G.supply_keys) == "function" then
+    local ok, keys = pcall(G.supply_keys, { from_lines = false })
+    if ok and type(keys) == "table" then return keys end
+  end
+  return { "perm-take-chests" }
+end
+
 --- quality — только свой вызов мода: в запросе по RCON (ctx.perm_gate) его нет (PROTOCOL §6.11).
 function M.check_args(a, ctx)
   if a.quality ~= nil and ctx ~= nil and ctx.perm_gate == true then
@@ -37,11 +51,12 @@ function M.check_args(a, ctx)
   return a
 end
 
-local function missing_of(h, items, quality)
-  local main = h.get_main_inventory()
+--- Чего нет в карманах (отложенное под охрану не в счёт).
+local function missing_of(task, ctx, items, quality)
+  local main = ctx.entity.get_main_inventory()
   local missing = {}
   for name, n in pairs(items) do
-    local have = inv.count(main, name, quality)
+    local have = reserve.spendable(ctx.helper_id, reserve.item_key(name, quality), inv.count(main, name, quality), task)
     if have < n then missing[name] = n - have end
   end
   return missing
@@ -78,7 +93,7 @@ function M.start(task, ctx)
   task.quality = q
   if a.target == "armor" then
     task.armor = true
-    if a.auto_supply and next(missing_of(ctx.entity, a.items)) ~= nil then
+    if a.auto_supply and next(missing_of(task, ctx, a.items)) ~= nil then
       G.begin(task, ctx, a.items, {})
       return nil
     end
@@ -94,7 +109,7 @@ function M.start(task, ctx)
         .. ": items with data go only into a chest, vehicle or wagon inventory")
     end
   end
-  local missing = missing_of(ctx.entity, a.items, q)
+  local missing = missing_of(task, ctx, a.items, q)
   if next(missing) ~= nil then
     if not a.auto_supply then
       return inv.failed("no_items", "helper does not have the items", { missing = missing })
@@ -111,7 +126,7 @@ function M.tick(task, ctx)
   if pre == nil then return nil end
   if pre ~= false then
     inv.stop_approach(task, ctx)
-    return G.failed_with(pre, { missing = missing_of(h, task.args.items) })
+    return G.failed_with(pre, { missing = missing_of(task, ctx, task.args.items, task.quality) })
   end
   if task.armor then return into_armor(task, ctx) end
   if t == nil or not t.valid then
@@ -123,7 +138,7 @@ function M.tick(task, ctx)
   if r ~= true then return r end
 
   -- в досягаемости: перепроверить наличие (могло измениться, пока шли)
-  local missing = missing_of(h, task.args.items, task.quality)
+  local missing = missing_of(task, ctx, task.args.items, task.quality)
   if next(missing) ~= nil then
     return inv.failed("no_items", "helper does not have the items", G.with_supply(task, { missing = missing }))
   end
@@ -147,6 +162,13 @@ end
 function M.stop(task, ctx)
   G.stop(task, ctx)
   inv.stop_approach(task, ctx)
+end
+
+--- Продолжить после отступления: вставка идёт за один тик в досягаемости, до неё в цель ничего не
+--- положено, а добытое снабжением уже в карманах и считается — те же аргументы.
+function M.resume_args(task)
+  if type(task.args) ~= "table" then return false end
+  return util.copy(task.args)
 end
 
 return M

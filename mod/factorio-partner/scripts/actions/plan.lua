@@ -268,7 +268,8 @@ function M.at_boundary(task)
 end
 
 --- Аргументы, чтобы продолжить план с текущего шага (возврат после отступления flee).
---- Текущий шаг mine по resource/item — с остатком count, как у отдельной задачи.
+--- Текущий шаг — с тем, что говорит его модуль (resume_args: остаток count у craft, collect, mine);
+--- закончен — со следующего; false — прогресс текущего шага неизвестен, план молча не возвращается.
 function M.resume_args(task)
   local a = task.args
   if type(a) ~= "table" or type(a.steps) ~= "table" then return nil end
@@ -284,7 +285,18 @@ function M.resume_args(task)
   local out = { steps = util.copy(a.steps), on_fail = a.on_fail, from_step = i }
   local sub = task.cur
   local s = out.steps[i]
-  if sub ~= nil and s["do"] == "mine" and type(s.args) == "table" and type(s.args.count) == "number"
+  local mod = sub ~= nil and jobs.actions[s["do"]] or nil
+  if mod ~= nil and mod.resume_args ~= nil and type(sub.args) == "table" then
+    local ok, args = pcall(mod.resume_args, sub)
+    if not ok or args == false then return false end
+    if args == nil then
+      -- шаг по сути сделан: начать со следующего
+      out.from_step = i + 1
+      if out.from_step > #out.steps then return nil end
+    else
+      s.args = args
+    end
+  elseif sub ~= nil and s["do"] == "mine" and type(s.args) == "table" and type(s.args.count) == "number"
       and (s.args.resource or s.args.item) then
     local done = type(sub.progress) == "table" and sub.progress.done
     if type(done) == "number" and done > 0 then s.args.count = math.max(1, s.args.count - done) end

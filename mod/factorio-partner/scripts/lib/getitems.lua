@@ -19,6 +19,12 @@
 --   из локальной таблицы MODS. Индекс рецептов — кэш модуля (пересобирается после загрузки).
 -- API: begin(task, ctx, want, opts) → nil │ result; step(task, ctx) → nil │ result;
 --      stop(task, ctx); result — как у действий ({status, code?, text?, detail}).
+--
+-- Разрешения хозяина (scripts/core/perms.lua) — те же, что у задачи-хозяйки: дочерние шаги
+-- получают её perm_gate и owner_ok (добыча руками не рубит деревья при «Рубить = нельзя»), склады
+-- хозяина берутся, только если разрешено M.supply_keys (сундуки; с from_lines — и выходы линий):
+-- иначе в плане только свои склады помощников, а нехватка того, что лежит у хозяина, — честный
+-- отказ owner_forbids или needs_owner_ok. Отложенное в карманах под охрану (reserve.keep_items) не тратится.
 local util = require("scripts.core.util")
 local inv = require("scripts.lib.inventory")
 local perms = require("scripts.core.perms")
@@ -335,15 +341,27 @@ local function add_short(S, item, n, reason)
   setv(S, S.short, #S.short + 1, { item = item, missing = n, reason = reason })
 end
 
+local PERM_CODES = { owner_forbids = true, needs_owner_ok = true }
+M.PERM_CODES = PERM_CODES
+
+--- Можно ли добыть item руками (с разрешениями задачи-хозяйки). → true │ false, причина отказа.
 local function can_mine(S, item)
   local v = S.mineable[item]
   if v == nil then
-    local probe = { args = { item = item, count = 1 }, helper = "probe" }
+    local probe = { args = { item = item, count = 1 }, helper = "probe",
+      perm_gate = S.gate and S.gate.perm_gate or nil, owner_ok = S.gate and S.gate.owner_ok or nil }
     local ok, res = pcall(mine.start, probe, S.ctx)
-    v = ok and res == nil
+    if ok and res == nil then
+      v = true
+    elseif ok and type(res) == "table" and PERM_CODES[res.code] then
+      v = res.code
+    else
+      v = false
+    end
     S.mineable[item] = v
   end
-  return v
+  if v == true then return true end
+  return false, type(v) == "string" and v or nil
 end
 
 local function furnaces_for(S, category)
@@ -434,10 +452,14 @@ resolve = function(S, item, n, depth)
   local base = short_sum(S)
   for _, m in ipairs(methods) do
     local blocked = S.blocked[m.key]
+    local mine_ok, mine_why = true, nil
+    if not blocked and m.kind == "mine" then mine_ok, mine_why = can_mine(S, item) end
     if blocked then
       last_reason = S.reasons[m.key] or "failed"
-    elseif m.kind == "mine" and not can_mine(S, item) then
-      last_reason = last_reason or "no_source"
+    elseif not mine_ok then
+      -- руками нельзя из-за запрета хозяина — это и есть причина, а не «нечем»
+      last_reason = (mine_why ~= nil and (last_reason == nil or last_reason == "no_source")) and mine_why
+        or last_reason or "no_source"
     else
       local mark = S.nlog
       local why = via(S, item, n, depth, m)
@@ -464,26 +486,63 @@ resolve = function(S, item, n, depth)
     S.choice[item] = best_key
   else
     setv(S, S.visiting, item, nil)
-    add_short(S, item, n, last_reason or "no_source")
+    local reason = last_reason or "no_source"
+    -- предмет лежит на складах, но брать с них хозяин не разрешил: причина — его запрет
+    if S.denied[item] and not PERM_CODES[reason] then reason = S.denied[item] end
+    add_short(S, item, n, reason)
   end
 end
 
 --- План по живому миру. → {steps, short, by_item}; by_item[запрошенный] = {reason, via}.
+--- Карманы для плана: всё, кроме отложенного под охрану.
+local function pocket_of(ctx, main, task)
+  local out = {}
+  for name, n in pairs(inv.counts(main)) do
+    local free = reserve.spendable(ctx.helper_id, name, n, task)
+    if free > 0 then out[name] = free end
+  end
+  return out
+end
+
 local function make_plan(g, task, ctx)
   local h = ctx.entity
   local main = h.get_main_inventory()
   local S = {
-    h = h, ctx = ctx, idx = idx_of(g, ctx), blocked = g.blocked, reasons = g.reasons, radius = g.radius,
-    smelt_block = g.smelt_block,
+    h = h, ctx = ctx, gate = task, idx = idx_of(g, ctx), blocked = g.blocked, reasons = g.reasons, radius = g.radius,
+    smelt_block = g.smelt_block, denied = {},
     mineable = g.mineable, furn = {}, fueled = g.fueled, origin = g.origin, budget = { n = 0, max = M.MAX_CALLS }, choice = {},
-    pocket = inv.counts(main), stock = {}, collect = {},
+    pocket = pocket_of(ctx, main, task), stock = {}, collect = {},
     steps = {}, short = {}, visiting = {}, nlog = 0, lt = {}, lk = {}, lo = {},
   }
   if not g.blocked.collect then
     -- склады хозяина; выходы его линий и машин — только с from_lines (scripts/lib/lines.lua)
     local scan = lines.scan(h.surface, h.force, util.xy(h.position), g.radius, nil, ctx.helper_id,
       { from_lines = g.from_lines })
-    for name, n in pairs(scan.total) do
+    local total = scan.total
+    local tb = g.take
+    if type(tb) == "table" and (tb.chest ~= nil or tb.line ~= nil) then
+      -- склады хозяина, которые брать нельзя или нужно его согласие (сундуки — perm-take-chests,
+      -- выходы линий и машин — perm-take-lines), в план не идут: только свои склады помощников и
+      -- разрешённые склады хозяина, остальное — причина нехватки
+      total = {}
+      for _, c in ipairs(scan.containers or {}) do
+        local block = nil
+        if perms.own_unit(c.unit) ~= nil then
+          block = nil
+        elseif c.kind == "line" or c.kind == "machine" then
+          block = tb.line
+        else
+          block = tb.chest
+        end
+        for name, k in pairs(c.items or {}) do
+          if block == nil then add(total, name, k) elseif S.denied[name] == nil then S.denied[name] = block.code end
+        end
+      end
+      for name in pairs(S.denied) do
+        if g.want[name] ~= nil then g.seen_stock[name] = true end
+      end
+    end
+    for name, n in pairs(total) do
       local allowed = n - reserve.reserved_by_others(ctx.helper_id, name)
       if allowed > 0 then
         S.stock[name] = allowed
@@ -497,16 +556,17 @@ local function make_plan(g, task, ctx)
   local by_item = {}
   for _, name in ipairs(names) do
     local have = S.pocket[name] or 0
+    local target = g.want[name]
     local first = #S.short + 1
     -- сколько нужно добавить к уже лежащему
-    local need = g.want[name] - have
+    local need = target - have
     -- запрошенный предмет уже в карманах: pocket[name] расходуется в resolve, поэтому просим полный объём
     if need > 0 then
-      resolve(S, name, g.want[name], 0)
+      resolve(S, name, target, 0)
       if #S.short >= first then by_item[name] = { reason = S.short[first].reason, via = S.short[first].item } end
     else
       -- уже хватает: держим своё, чтобы промежуточные шаги не съели его
-      S.pocket[name] = have - g.want[name]
+      S.pocket[name] = have - math.max(0, target)
     end
   end
   if next(S.collect) ~= nil then
@@ -714,9 +774,11 @@ local MODS = { collect = collect, craft = craft, mine = mine, smelt = smelt }
 
 -- ------------------------------------------------------------------ шаги
 
+--- Дочерний шаг наследует разрешения задачи-хозяйки (perm_gate и owner_ok): запрет хозяина на
+--- «рубить», «брать из сундуков» и т.п. действует и внутри снабжения.
 local function new_child(task, ctx, name, args)
-  return { ["do"] = name, helper = task.helper, job = task.job, args = args, created_tick = ctx.tick,
-    started_tick = ctx.tick }
+  return { ["do"] = name, helper = task.helper, job = task.job, req = task.req, args = args, created_tick = ctx.tick,
+    started_tick = ctx.tick, perm_gate = task.perm_gate, owner_ok = task.owner_ok }
 end
 
 --- Запустить шаг плана. → nil │ result (шаг кончился на старте), c — запись g.cur (всегда есть).
@@ -785,10 +847,10 @@ end
 
 -- ------------------------------------------------------------------ итог
 
-local function have_of(ctx, want)
+local function have_of(ctx, want, task)
   local main = ctx.entity.get_main_inventory()
   local out = {}
-  for name in pairs(want) do out[name] = inv.count(main, name) end
+  for name in pairs(want) do out[name] = reserve.spendable(ctx.helper_id, name, inv.count(main, name), task) end
   return out
 end
 
@@ -816,7 +878,7 @@ end
 
 local function finish(g, task, ctx, plan)
   stop_child(g, ctx)
-  local have = have_of(ctx, g.want)
+  local have = have_of(ctx, g.want, task)
   local shortfall, gained = {}, 0
   local names = {}
   for name in pairs(g.want) do names[#names + 1] = name end
@@ -844,6 +906,20 @@ local function finish(g, task, ctx, plan)
   if #shortfall == 0 then return inv.done(detail) end
   detail.shortfall = shortfall
   if gained == 0 then
+    -- ничего не вышло из-за запрета хозяина: честный отказ его кодом и текстом
+    for _, s in ipairs(shortfall) do
+      if PERM_CODES[s.reason] then
+        local tb = type(g.take) == "table" and g.take or {}
+        local block = nil
+        for _, b in ipairs({ tb.chest or false, tb.line or false }) do
+          if b and b.code == s.reason then block = b break end
+        end
+        detail.perm = block and block.perm or nil
+        local text = block and block.text
+          or (s.reason == "owner_forbids" and "запрещено в настройках мода" or "нужно разрешение хозяина")
+        return inv.failed(s.reason, text, detail)
+      end
+    end
     return inv.failed("no_items", "could not get the items", detail)
   end
   return inv.done(detail)
@@ -851,7 +927,7 @@ end
 
 -- ------------------------------------------------------------------ API
 
---- Начать. want = {name = count} — сколько должно быть в карманах.
+--- Начать. want = {name = count} — сколько должно быть в карманах, не считая отложенного под охрану.
 function M.begin(task, ctx, want, opts)
   opts = opts or {}
   local h = ctx.entity
@@ -859,20 +935,27 @@ function M.begin(task, ctx, want, opts)
   local main = h.get_main_inventory()
   local g = {
     want = util.copy(want), from = { inventory = {}, storage = {}, crafted = {}, smelted = {}, mined = {} },
-    blocked = {}, reasons = {}, start = inv.counts_of(main, want), radius = opts.radius or M.DEFAULT_RADIUS,
+    blocked = {}, reasons = {}, start = have_of(ctx, want, task), radius = opts.radius or M.DEFAULT_RADIUS,
     mineable = {}, replans = 0, fueled = {}, from_lines = opts.from_lines == true, seen_stock = {},
     -- печи ищутся вокруг точки, где задачу дали: шаг «копать» уводит тело от печи
     origin = util.xy(h.position),
   }
   -- плавка в печах хозяина: perm-smelt (по задаче: perm_gate и owner_ok), в g хранится код отказа
   g.smelt_block = perms.refusal({ "perm-smelt" }, task)
+  -- склады хозяина: perm-take-chests (с from_lines — и perm-take-lines); отказ — код, текст, ключ
+  -- по отдельности: сундуки (perm-take-chests) и, с from_lines, выходы линий и машин (perm-take-lines)
+  g.take = {}
+  for kind, key in pairs({ chest = "perm-take-chests", line = g.from_lines and "perm-take-lines" or nil }) do
+    local tcode, ttext, tdata = perms.refusal({ key }, task)
+    if tcode ~= nil then g.take[kind] = { code = tcode, text = ttext, perm = tdata and tdata.perm or nil } end
+  end
   for name, n in pairs(want) do add(g.from.inventory, name, math.min(n, g.start[name] or 0)) end
   task.supply = g
   return nil
 end
 
 local function progress(g, task, ctx)
-  local have = have_of(ctx, g.want)
+  local have = have_of(ctx, g.want, task)
   local done, total = 0, 0
   for name, n in pairs(g.want) do
     total = total + n
@@ -901,7 +984,7 @@ function M.step(task, ctx)
     note_from(g, c.step, res)
     if res.status == "failed" and (res.code == "no_space" or res.code == "internal") then
       local d = res.detail or {}
-      d.have, d.from = have_of(ctx, g.want), g.from
+      d.have, d.from = have_of(ctx, g.want, task), g.from
       return { status = "failed", code = res.code, text = res.text, detail = d }
     end
     if step_gain(c, ctx) <= 0 then
@@ -913,7 +996,7 @@ function M.step(task, ctx)
   end
   g.replans = g.replans + 1
   local plan = make_plan(g, task, ctx)
-  local have = have_of(ctx, g.want)
+  local have = have_of(ctx, g.want, task)
   local satisfied = true
   for name, n in pairs(g.want) do if have[name] < n then satisfied = false end end
   if satisfied then return finish(g, task, ctx, plan) end
@@ -935,6 +1018,14 @@ end
 function M.stop(task, ctx)
   local g = task.supply
   if g ~= nil then stop_child(g, ctx) end
+end
+
+--- Ключи разрешений, которые может задеть снабжение с этими аргументами ({from_lines?}): склады
+--- хозяина, с from_lines — и выходы его линий и машин.
+function M.supply_keys(args)
+  local keys = { "perm-take-chests" }
+  if type(args) == "table" and args.from_lines then keys[#keys + 1] = "perm-take-lines" end
+  return keys
 end
 
 -- ------------------------------------------------------------------ флаг auto_supply
@@ -978,7 +1069,7 @@ function M.start_for_build(task, ctx, r)
   end
   local main = ctx.entity.get_main_inventory()
   local want = {}
-  for name, n in pairs(missing) do want[name] = inv.count(main, name) + n end
+  for name, n in pairs(missing) do want[name] = reserve.spendable(ctx.helper_id, name, inv.count(main, name), task) + n end
   task.supply_rounds = (task.supply_rounds or 0) + 1
   task.supply_orig = r
   -- стройка кончилась и вернула переключатель дронов; на время снабжения и дальше он снова наш,

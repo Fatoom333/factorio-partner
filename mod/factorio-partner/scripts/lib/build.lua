@@ -22,6 +22,11 @@
 --   режимы auto/hand/robots, порядок «снос помеченного → плитки → постройки», blocked, missing,
 --   прогресс {built, left}, свой отсчёт «застрял».
 --
+-- Чья постройка (scripts/core/perms.lua own_built): призрак без последнего строителя (его поставил
+-- помощник — чертежом, блоком, разметкой) после постройки руками или дронами записывается как своя;
+-- призрак игрока — хозяйская постройка. Отложенное в карманах под охрану (scripts/core/reserve.lua
+-- keep_items) стройка не тратит.
+--
 -- Призрак руками строится через LuaEntity.revive, а не create_entity: так сохраняются настройки
 -- призрака (рецепт, фильтры, запросы модулей), как при постройке игроком поверх призрака.
 -- Предмет при этом списывается ровно так же, как в §6.5 (remove_item, quality normal).
@@ -29,6 +34,7 @@ local util = require("scripts.core.util")
 local reserve = require("scripts.core.reserve")
 local err = require("scripts.core.err")
 local inv = require("scripts.lib.inventory")
+local perms = require("scripts.core.perms")
 
 local M = {}
 
@@ -332,12 +338,31 @@ end
 --- Занять область на время задачи (ядро снимает резерв, когда задача кончилась).
 --- Пересечение с областью другого помощника → err `reserved`.
 function M.hold_area(ctx, area)
-  reserve.hold_area(ctx.helper_id, area)
+  reserve.hold_area(ctx.helper_id, area, M.surface_of(ctx))
+end
+
+--- Поверхность тела помощника (для резерва области) или nil.
+function M.surface_of(ctx)
+  local h = ctx and ctx.entity
+  local ok, s = pcall(function() return h.valid and h.surface or nil end)
+  if ok then return s end
+  return nil
+end
+
+--- Кто из других помощников держит область на поверхности тела (id или nil).
+function M.area_holder(ctx, area)
+  return reserve.area_holder(ctx.helper_id, area, M.surface_of(ctx))
+end
+
+--- Сколько штук item в карманах можно тратить на стройку (без отложенного под охрану).
+function M.spendable(ctx, item, task)
+  local main = ctx.entity.get_main_inventory()
+  return reserve.spendable(ctx.helper_id, item, inv.count(main, item), task)
 end
 
 --- Область занята другим помощником? → err `reserved`.
 function M.check_free(ctx, area)
-  local other = reserve.area_holder(ctx.helper_id, area)
+  local other = M.area_holder(ctx, area)
   if other then err.raise("reserved", "area is reserved by helper " .. other) end
 end
 
@@ -397,7 +422,7 @@ end
 function M.dig_new(h, e)
   local mt = e.prototype.mineable_properties.mining_time or 1
   return {
-    e = e, name = e.name, pos = util.xy(e.position), started = false,
+    e = e, name = e.name, pos = util.xy(e.position), started = false, unit = e.unit_number,
     timeout = math.max(M.DIG_MIN_TIMEOUT, math.ceil(mt / mining_speed(h) * 60 * 3) + 60),
   }
 end
@@ -439,6 +464,8 @@ function M.dig_step(task, ctx, st)
       ours = st.product == nil or n > (st.inv0 or n)
     end
     M.stop_mining(task, h)
+    -- постройки больше нет: запись «своя» о ней не нужна
+    if st.unit ~= nil then perms.forget_own(st.unit) end
     return ours and "removed" or "gone"
   end
   local r
@@ -685,58 +712,69 @@ end
 --- Построить призрак руками. entry = {e = призрак, item, count}.
 --- → LuaEntity │ nil, причина: "gone" │ "quality" │ "not_visible" │ "far" │ "no_items" │
 ---   "body" (мешает само тело) │ "blocked".
-function M.revive(ctx, entry)
+function M.revive(ctx, entry, task)
   local h, g = ctx.entity, entry.e
   if g == nil or not g.valid then return nil, "gone" end
   if not inv.is_normal(g.quality) then return nil, "quality" end
   local pos = util.xy(g.position)
   if not M.visible(ctx, pos) then return nil, "not_visible" end
   if util.dist(util.xy(h.position), pos) > h.build_distance then return nil, "far" end
-  local main = h.get_main_inventory()
-  if inv.count(main, entry.item) < entry.count then return nil, "no_items" end
+  if M.spendable(ctx, entry.item, task) < entry.count then return nil, "no_items" end
+  local own = entry.own
+  if own == nil then own = M.ghost_own(g) end
   if M.blocked(g.surface, g) then
     if M.body_inside(h, g.ghost_prototype, pos, g.direction) then return nil, "body" end
     return nil, "blocked"
   end
   -- что нужно, чтобы вернуть призрак при откате (после revive сам призрак уже невалиден)
+  local okl, last = pcall(function() return g.last_user end)
   local back = {
     surface = g.surface, name = g.ghost_name, position = pos, direction = g.direction, force = g.force,
+    last_user = okl and last or nil,
   }
   local collided, e = g.revive{ raise_revive = true }
   if e == nil or not e.valid then return nil, "blocked" end
   local removed = h.remove_item{ name = entry.item, count = entry.count, quality = M.NORMAL }
   if removed < entry.count then
     -- предмет не списался: постройки из воздуха не бывает — убираем её, частично списанное возвращаем.
-    -- Призрак — план хозяина: ставим его обратно на то же место. Возвращаются имя, место, поворот
-    -- и сила; настройки призрака (рецепт, фильтры, запросы модулей) при таком откате теряются.
+    -- Призрак — план хозяина: ставим его обратно на то же место. Возвращаются имя, место, поворот,
+    -- сила и последний строитель (иначе призрак игрока стал бы «своим» призраком помощника);
+    -- настройки призрака (рецепт, фильтры, запросы модулей) при таком откате теряются.
     if removed > 0 then h.insert{ name = entry.item, count = removed, quality = M.NORMAL } end
     e.destroy{ raise_destroy = true }
     give_collided(h, collided)
     pcall(function()
-      back.surface.create_entity{
+      local ghost = back.surface.create_entity{
         name = "entity-ghost", inner_name = back.name, position = back.position,
         direction = back.direction, force = back.force, raise_built = true,
       }
+      if ghost ~= nil and back.last_user ~= nil then ghost.last_user = back.last_user end
     end)
     return nil, "no_items"
   end
   give_collided(h, collided)
+  if own then perms.mark_own(e, ctx.helper_id) end
   return e
+end
+
+--- Призрак поставил помощник (у него нет последнего строителя-игрока)?
+function M.ghost_own(g)
+  local ok, u = pcall(function() return g.last_user end)
+  return ok and u == nil
 end
 
 --- Положить плитку по её призраку руками. entry = {e = призрак плитки, item, count}.
 --- Предмет списывается ДО revive (плитку, в отличие от постройки, обратно не убрать); призрак
 --- не оживился — предмет возвращается в инвентарь, откуда взят.
 --- → true │ nil, причина: "gone" │ "quality" │ "not_visible" │ "far" │ "no_items" │ "blocked".
-function M.revive_tile(ctx, entry)
+function M.revive_tile(ctx, entry, task)
   local h, g = ctx.entity, entry.e
   if g == nil or not g.valid then return nil, "gone" end
   if not inv.is_normal(g.quality) then return nil, "quality" end
   local pos = util.xy(g.position)
   if not M.visible(ctx, pos) then return nil, "not_visible" end
   if util.dist(util.xy(h.position), pos) > h.build_distance then return nil, "far" end
-  local main = h.get_main_inventory()
-  if inv.count(main, entry.item) < entry.count then return nil, "no_items" end
+  if M.spendable(ctx, entry.item, task) < entry.count then return nil, "no_items" end
   local removed = h.remove_item{ name = entry.item, count = entry.count, quality = M.NORMAL }
   if removed < entry.count then
     if removed > 0 then h.insert{ name = entry.item, count = removed, quality = M.NORMAL } end
@@ -803,7 +841,8 @@ local function scan(task, ctx)
   for _, e in ipairs(found) do
     if e.valid then
       local p = util.xy(e.position)
-      if charted(p) then
+      -- g.only — только свои призраки задачи (build_layout): призраки хозяина в той же рамке не строятся
+      if charted(p) and (g.only == nil or g.only[M.ghost_key(e.ghost_name, p)]) then
         local tile = M.is_tile_ghost(e)
         entries[#entries + 1] = { e = e, pos = p, d = util.dist(p, hp), tile = tile }
         if tile then tile_ghosts[#tile_ghosts + 1] = e end
@@ -814,10 +853,9 @@ local function scan(task, ctx)
   table.sort(entries, function(a, b) return a.d < b.d end)
   local sv = M.survey(h, g.area, tile_ghosts, g.skip)
 
-  local main = h.get_main_inventory()
   local budget = {}
   local function take(name, n)
-    if budget[name] == nil then budget[name] = inv.count(main, name) end
+    if budget[name] == nil then budget[name] = M.spendable(ctx, name, task) end
     if budget[name] >= n then
       budget[name] = budget[name] - n
       return true
@@ -833,7 +871,8 @@ local function scan(task, ctx)
     local name = e.ghost_name
     local key = M.ghost_key(name, en.pos)
     n_cur = n_cur + 1
-    cur[key] = { n = name, x = en.pos.x, y = en.pos.y, t = en.tile or nil }
+    local own = (g.only ~= nil and g.only[key] ~= nil) or M.ghost_own(e)
+    cur[key] = { n = name, x = en.pos.x, y = en.pos.y, t = en.tile or nil, o = own or nil }
     local proto = e.ghost_prototype
     local items = M.place_items(proto)
     -- g.skip держится до конца задачи: призрак с причиной path_failed/stuck/blocked повторно не
@@ -892,7 +931,7 @@ local function scan(task, ctx)
       if chosen then
         list[#list + 1] = {
           e = e, key = key, name = name, pos = en.pos, item = chosen.name, count = chosen.count, body = body,
-          tile = en.tile or nil, wait = wait,
+          tile = en.tile or nil, wait = wait, own = own,
         }
       else
         missing[items[1].name] = (missing[items[1].name] or 0) + items[1].count
@@ -909,7 +948,10 @@ local function scan(task, ctx)
         if s.t then
           there = tile_now(surface, s.x, s.y) == s.n
         else
-          there = surface.find_entity(s.n, { x = s.x, y = s.y }) ~= nil
+          local built = surface.find_entity(s.n, { x = s.x, y = s.y })
+          there = built ~= nil
+          -- свой призрак построили дроны помощника: постройка своя
+          if there and s.o then perms.mark_own(built, ctx.helper_id) end
         end
         if there then
           g.built = g.built + 1
@@ -941,7 +983,7 @@ local function scan(task, ctx)
     local keep = false
     for i, en in ipairs(list) do
       if en.key == g.cur.key then
-        g.cur.item, g.cur.count, g.cur.e = en.item, en.count, en.e
+        g.cur.item, g.cur.count, g.cur.e, g.cur.own = en.item, en.count, en.e, en.own
         list[i] = list[#list]
         list[#list] = nil
         keep = true
@@ -1098,7 +1140,7 @@ local function hand_step(task, ctx)
     return nil
   end
   local e, why
-  if cur.tile then e, why = M.revive_tile(ctx, cur) else e, why = M.revive(ctx, cur) end
+  if cur.tile then e, why = M.revive_tile(ctx, cur, task) else e, why = M.revive(ctx, cur, task) end
   if e ~= nil then
     if cur.tile then
       g.tiles_built = (g.tiles_built or 0) + 1
@@ -1215,12 +1257,23 @@ function M.dispatch_arm(task, ctx)
 end
 
 --- Начать стройку призраков области area в режиме mode ("auto"│"hand"│"robots").
-function M.ghosts_start(task, ctx, area, mode)
+--- only — свои призраки задачи {{name, pos}, ...}: строятся и считаются только они (остальные
+--- призраки в рамке — чужие планы, их не трогаем); nil — все призраки своей силы в области.
+function M.ghosts_start(task, ctx, area, mode, only)
   local h = ctx.entity
+  local set
+  if type(only) == "table" then
+    set = {}
+    for _, o in ipairs(only) do
+      if type(o) == "table" and type(o.name) == "string" and type(o.pos) == "table" then
+        set[M.ghost_key(o.name, o.pos)] = true
+      end
+    end
+  end
   task.g = {
     area = area, mode = mode, built = 0, left = 0, blocked = {}, blocked_total = 0, missing = {},
     list = {}, skip = {}, decon = {}, decon_skip = {}, removed = 0, tiles_built = 0,
-    next_scan = 0, scanned = false,
+    next_scan = 0, scanned = false, only = set,
     last_progress = ctx.tick, last_built = ctx.tick,
   }
   M.dispatch_arm(task, ctx)

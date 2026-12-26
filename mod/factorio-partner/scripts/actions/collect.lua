@@ -12,7 +12,10 @@
 -- done.detail = {collected: items, missing: items, from: [unit_number], lines?: {item: {count, at,
 -- hint}}}; ничего не собрано → failed{no_items} с той же detail; полный инвентарь — событие
 -- inventory_full и failed{no_space}
--- (detail — что успел собрать). Остался только неделимый стак (предмет с данными/портящийся
+-- (detail — что успел собрать). Разрешения хозяина (scripts/core/perms.lua) нужны только за склады его
+-- постройки (perms.owner_built): свои склады помощников берутся свободно; запрет на отдельном складе
+-- обходит его стороной, а если из-за него ничего не собрано — failed{owner_forbids│needs_owner_ok}.
+-- Остался только неделимый стак (предмет с данными/портящийся
 -- больше остатка заявки) — failed{no_items, detail.reason="whole_stacks_only"}.
 local reserve = require("scripts.core.reserve")
 local util = require("scripts.core.util")
@@ -27,10 +30,37 @@ local perms = require("scripts.core.perms")
 local M = {}
 M.name = "collect"
 
+M.MAX_RADIUS = 128
+M.MAX_CONTAINERS = 64
+
+--- Какие ключи разрешений заденет сбор items со складов вокруг center (те же склады, что соберёт
+--- задача): только постройки хозяина; свои склады помощников ключей не дают. Не смогли посмотреть
+--- склады — осторожно, как раньше (ключ сундуков или линий).
+function M.chest_keys(ctx, center, radius, items, from_lines)
+  local fallback = { from_lines and "perm-take-lines" or "perm-take-chests" }
+  local h = ctx and ctx.entity
+  if h == nil or not h.valid or center == nil then return fallback end
+  local filter = {}
+  for name in pairs(items or {}) do filter[name] = true end
+  local ok, scan = pcall(lines.scan, h.surface, h.force, center, math.min(radius or 64, M.MAX_RADIUS),
+    filter, ctx.helper_id, { from_lines = from_lines })
+  if not ok or type(scan) ~= "table" then return fallback end
+  local keys = {}
+  for i, c in ipairs(scan.containers) do
+    if i > M.MAX_CONTAINERS then break end
+    local ok2, e = pcall(target.resolve, h.surface, { unit_number = c.unit, pos = c.pos }, h.force)
+    if ok2 and e ~= nil then
+      for _, k in ipairs(extract.entity_keys(e)) do perms.add(keys, k) end
+    end
+  end
+  return keys
+end
+
 --- Разрешения хозяина (scripts/core/perms.lua): какие ключи задевают эти аргументы.
 function M.perms(a, ctx)
-  if a.from_lines then return { "perm-take-lines" } end
-  return { "perm-take-chests" }
+  local ok, where = pcall(C.resolve, { center = a.center, near = a.near }, ctx)
+  if not ok or type(where) ~= "table" then return { a.from_lines and "perm-take-lines" or "perm-take-chests" } end
+  return M.chest_keys(ctx, where.center, a.radius, a.items, a.from_lines)
 end
 M.schema = {
   items = { type = "items", required = true, min_kinds = 1 },
@@ -39,9 +69,6 @@ M.schema = {
   radius = { type = "number", min = 1, max = 128, default = 64 },
   from_lines = { type = "bool", default = false },
 }
-
-M.MAX_RADIUS = 128
-M.MAX_CONTAINERS = 64
 
 local function remaining(task)
   local out = {}
@@ -59,6 +86,7 @@ local function result(task)
     if left > 0 then missing[name] = left end
   end
   local detail = { collected = task.collected, missing = missing, from = task.from }
+  if task.refused ~= nil then detail.refused = task.refused.perm end
   if task.lines ~= nil then
     local hints = {}
     for name in pairs(missing) do hints[name] = lines.hint(task.lines, name) end
@@ -80,6 +108,9 @@ local function finish(task, ctx)
   local detail = result(task)
   if task.full then return inv.full_result(task, ctx, detail) end
   if next(task.collected) == nil then
+    if task.refused ~= nil then
+      return inv.failed(task.refused.code, task.refused.text, detail)
+    end
     if task.split then
       detail.reason = "whole_stacks_only"
       return inv.failed("no_items", "items with data or spoilage move only as whole stacks", detail)
@@ -147,6 +178,12 @@ local function next_container(task, h, need)
   table.remove(task.plan, bi)
   local e = target.resolve(h.surface, { unit_number = best.unit, pos = best.pos }, h.force)
   if e == nil then return next_container(task, h, need) end
+  -- постройка хозяина без его разрешения — мимо (свои склады помощников не спрашивают)
+  local code, text, data = perms.refusal(extract.entity_keys(e), task)
+  if code ~= nil then
+    task.refused = task.refused or { code = code, text = text, perm = data and data.perm or nil }
+    return next_container(task, h, need)
+  end
   task.cur_kind = best.kind
   return e
 end
@@ -191,6 +228,24 @@ end
 function M.stop(task, ctx)
   release(task, ctx)
   inv.stop_approach(task, ctx)
+end
+
+--- Продолжить после отступления: то, что уже собрано, лежит в карманах — ищем только остаток.
+--- nil — собрано всё; false — задача шла, а учёта собранного нет.
+function M.resume_args(task)
+  local a = task.args
+  if type(a) ~= "table" or type(a.items) ~= "table" then return false end
+  if task.started_tick == nil then return util.copy(a) end -- ещё не начата
+  if task.collected == nil then return false end
+  local items = {}
+  for name, n in pairs(a.items) do
+    local left = n - (task.collected[name] or 0)
+    if left > 0 then items[name] = left end
+  end
+  if next(items) == nil then return nil end
+  local out = util.copy(a)
+  out.items = items
+  return out
 end
 
 return M

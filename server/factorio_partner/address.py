@@ -4,8 +4,9 @@ The same rules as the mod's word of the owner (``scripts/core/owner_words.lua``)
 at the start or at the end of the message («Claude2, принеси железо», «принеси железо, h2»); the
 name of ``h1`` is the helper name itself («Claude»), the others are «Claude h2»; accepted are
 ``claude2``, ``claude h2``, ``claudeh2`` and ``h2``. Case, spaces and punctuation do not matter.
-The helper name is the mod setting ``partner-helper-name``; the server takes it from
-``FP_HELPER_NAME`` (default «Claude»).
+The helper name is the mod setting ``partner-helper-name``: the server takes it from the mod's own
+answer (op ``settings``, ``helper_name``); ``FP_HELPER_NAME`` (default «Claude») only while the mod has
+not told it.
 
 The text is data: it is only compared with the names, nothing in it is run.
 """
@@ -33,7 +34,10 @@ def clean_name(value: str | None) -> str:
     return v or DEFAULT_NAME
 
 
-def base_name() -> str:
+def base_name(mod_name: str | None = None) -> str:
+    """The helper name: the mod's setting when the mod told it (``mod_name``), else FP_HELPER_NAME."""
+    if isinstance(mod_name, str) and mod_name.strip():
+        return clean_name(mod_name)
     return clean_name(os.environ.get("FP_HELPER_NAME"))
 
 

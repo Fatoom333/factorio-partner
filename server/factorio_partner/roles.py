@@ -71,6 +71,8 @@ READ = _READS | _READ_FORMS
 #   "partner_ledger.scale" — the owner's «запусти / добавь / убери N помощников» (the voice alone;
 #                            only right after a message of the owner);
 #   "partner_inbox.report" — the pilot's report on a task of the strategist to its own body;
+#   "partner_inbox.write"  — ack (orders taken into work leave the inbox) and done (a taken order is
+#                            done: the voice reads «готово» in partner_brief.work);
 #   "partner_task"         — the strategist's tasks to a pilot (give, cancel); "partner_task.list"
 #                            reads them. A task is not the owner's word: it lifts no hold and gives
 #                            no leave (owner_ok), whatever its text;
@@ -103,14 +105,22 @@ EVACUATE_EVENTS = frozenset({"evacuate_started", "evacuated", "evacuate_restored
 # which events a role's partner_wait hands over (docs/MCP.md «Роли»); None — every event, as before.
 # The strategist also gets the owner's player_said while it has an open question of its own (keep,
 # ``asking``): it takes his answer itself (partner_ledger answer)
+# how a package of the strategist ended or why it waits: the voice tells the owner, the strategist plans
+PACKAGE_EVENTS = frozenset({"package_verified", "package_unmet", "package_failed", "package_cancelled",
+                            "package_paused", "package_waits"})
 WAKE: dict[str, frozenset[str] | None] = {
     PILOT: None,
     VOICE: frozenset({"player_said", "owner_stop", "owner_resume", "game_reloaded", "budget_low",
                       "strategist_question", "strategist_note", "host_message", "follow_lag",
-                      "owner_panel", "rescale", "task_report", "question_answered"}) | EVACUATE_EVENTS,
+                      "owner_panel", "rescale", "task_report", "question_answered",
+                      # the body died, came back or was lost; the owner's «иди ко мне» failed
+                      "died", "respawned", "helper_lost", "come_failed",
+                      # the guard: the return waits, or part of the area is not seen
+                      "evacuate_waiting", "evacuate_blind", "reflex_blocked",
+                      "orders_dropped", "ledger_recovered"}) | EVACUATE_EVENTS | PACKAGE_EVENTS,
     STRATEGIST: frozenset({"order", "plan_done", "owner_stop", "owner_resume", "game_reloaded",
-                           "died", "helper_lost", "package_verified", "package_unmet", "rescale",
-                           "task_report", "owner_forgot"}) | EVACUATE_EVENTS,
+                           "died", "respawned", "helper_lost", "rescale", "task_report", "owner_forgot",
+                           "orders_dropped", "ledger_recovered"}) | EVACUATE_EVENTS | PACKAGE_EVENTS,
 }
 
 
@@ -138,7 +148,7 @@ def capability(tool: str, args: dict | None) -> str:
     if tool == "partner_inbox":
         if a.get("report") is not None:
             return tool + ".report"
-        return tool if a.get("ack") is None else tool + ".write"
+        return tool if a.get("ack") is None and a.get("done") is None else tool + ".write"
     if tool == "partner_task":
         if a.get("action", "list") == "list":
             return tool + ".list"
@@ -191,7 +201,7 @@ def budget_gate(level: str, role: str, tool: str, args: dict | None = None) -> N
 
 
 _WRITE_FORM = {"partner_notes": "add/remove/confirm", "partner_hold": "release",
-               "partner_reflex": "set", "partner_inbox": "ack/report",
+               "partner_reflex": "set", "partner_inbox": "ack/done/report",
                "partner_task": "give/cancel", "partner_cancel": "all",
                "partner_act": "dry_run", "partner_ledger": "put/resume/cancel/note/ask/answer/thoughts/scale/forget"}
 

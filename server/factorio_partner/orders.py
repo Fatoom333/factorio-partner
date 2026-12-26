@@ -13,18 +13,24 @@ packages in the ledger of the save:
 2. ``verifying``: once the game is ``VERIFY_TICKS`` past the end of the plan, measures the checks
    with the same reads an agent has (``stock``, ``rates``, ``ghosts``) → ``package_verified`` or
    ``package_unmet``.
-3. No package of the helper runs: if the body is free (no job, empty queue, idle a moment), the
-   owner's hold is not set, no open order of the owner waits and no package stands stopped past the
-   bridge (``cancelled``, ``cancel_all``) and no standing task of the strategist (``duty`` with an
-   area) keeps the body away from the package's points, the next package is claimed in the file (``queued`` →
-   ``posting``, compare-and-set) and goes to the mod as one ``plan`` job (a long one — as a ``blob``
-   sent with ``blob_put``).
+3. No package of the helper runs: if the game is not paused, the body has a live pilot and is free
+   (no job, empty queue, idle a moment, no open task of the strategist), the owner's hold is not
+   set, no open order of the owner waits (in the body's inbox or the shared one) and no package
+   stands stopped past the bridge (``cancelled``, ``cancel_all``) and no standing task of the
+   strategist (``duty`` with an area) or guard the owner set with his button keeps the body away
+   from the package's points, the next package is claimed in the file (``queued`` → ``posting``,
+   compare-and-set) and goes to the mod as one ``plan`` job (a long one — as a ``blob`` sent with
+   ``blob_put``).
 
 A new large order of the owner (``partner_order{size:"large"}``) lets the running package finish
 its current step (``cancel{at_boundary}``) and pauses it; it goes on from the next step once the
 packages for the new order are done — or from the last run of steps that bring items (get_items,
-collect, extract) before it, when there is one (``validate.restart_step``). A new
-package (``put``) always starts from its first step.
+collect, extract) before it, when there is one (``validate.restart_step``). An urgent small order
+pauses it the same way, and it comes back first once the pilot took that order and the body is
+idle again. A new package (``put``) always starts from its first step.
+
+Every end of a package (``package_verified`` / ``package_unmet`` / ``package_failed`` /
+``package_cancelled``) carries ``say``: one line in Russian the voice can tell the owner.
 
 A package put with the owner's leave (``order`` + ``approved``, checked again when it goes) runs as a
 plan with ``owner_ok``: its steps the owner's settings put at «спросить» are allowed by that leave.
@@ -35,8 +41,10 @@ ordinary actions, cancels them and reads — honesty rules of PROTOCOL §6 hold 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
+import math
 import os
 import time
 from typing import TYPE_CHECKING, Any
@@ -73,7 +81,119 @@ TRANSIENT = (TRANSPORT_TIMEOUT, GAME_PAUSED, "internal")
 # paused this way, a package holds every other one until the strategist resumes or cancels it: the
 # body was stopped past the bridge (partner_cancel, replace) and must not go on by itself
 HOLDING_REASONS = ("cancelled", "cancel_all", "evacuate")
-_POSTING_FIELDS = ("posting_from", "posting_by", "posting_at")
+# paused this way, a package comes back by itself once the order that cut it was taken
+RETURNING_REASONS = ("urgent", "owner_order")
+_POSTING_FIELDS = ("posting_from", "posting_by", "posting_at", "posting_seq")
+# fields of a pause, dropped when the package runs again
+_PAUSE_FIELDS = dict(paused_reason=None, paused_for=None, paused_by=None, pausing_reason=None,
+                     cut_by=None, stop_seq=None)
+TICK_SAVE_EVERY_S = 10.0    # s: the newest tick the save was seen at goes beside its packages file
+LOST_CHECK_S = 30.0         # s: a body that answers no_helper is looked up in helper_list this often
+# the roles a package's end goes to (the voice tells the owner with ``say``)
+END_ROLES = (R.PILOT, R.STRATEGIST, R.VOICE)
+WAIT_ROLES = (R.VOICE, R.STRATEGIST)
+CANCEL_BY = ("owner", "strategist", "pilot", "server")
+NAME_SAY_MAX = 60
+
+_FAIL_TEXT = {"needs_owner_ok": "нужно твоё разрешение", "owner_forbids": "запрещено в настройках мода",
+              "no_items": "не хватило предметов", "path_failed": "не нашёл дорогу",
+              "reserved": "место занято другим помощником"}
+_CANCEL_TEXT = {"owner": "по твоему слову", "strategist": "стратег передумал",
+                "pilot": "тело не может это сделать"}
+_SERVER_WHY = {"helper_lost": "тело пропало", "order_forgotten": "поручение забыто",
+               "no_pilot": "у тела нет пилота"}
+
+
+def _plain(v: Any, limit: int) -> str:
+    """Text for the owner's chat: one line, no square brackets (chat tags), at most ``limit``."""
+    s = " ".join(str(v if v is not None else "").split())
+    s = s.replace("[", "(").replace("]", ")")
+    return s[:limit]
+
+
+def _num_text(v: Any) -> str:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return "?"
+    return str(int(v)) if float(v).is_integer() else f"{v:.1f}"
+
+
+def say_name(p: dict) -> str:
+    return _plain(p.get("name") or p.get("id") or "пакет", NAME_SAY_MAX) or "пакет"
+
+
+def say_verified(p: dict) -> str:
+    return f"Готово: {say_name(p)}."
+
+
+def _check_text(c: dict) -> str:
+    kind = c.get("kind")
+    if c.get("error"):
+        return f"не удалось измерить {_plain(kind, 20)} ({_plain(c.get('error'), 30)})"
+    if kind == "ghosts":
+        return f"не больше {_num_text(c.get('at_most', 0))}, есть {_num_text(c.get('value'))}"
+    return (f"нужно не меньше {_num_text(c.get('at_least'))} {_plain(c.get('item'), 60)}, "
+            f"есть {_num_text(c.get('value'))}")
+
+
+def say_unmet(p: dict, checks: list) -> str:
+    bad = next((c for c in checks if isinstance(c, dict) and not c.get("ok")), None)
+    tail = _check_text(bad) if bad is not None else "проверка не сошлась"
+    return f"{say_name(p)}: план прошёл, но проверка не сошлась — {tail}."
+
+
+def say_failed(p: dict, code: Any, at: Any = None) -> str:
+    code = code if isinstance(code, str) else "failed"
+    why = _FAIL_TEXT.get(code)
+    if why is None:
+        why = f"шаг {at}: {_plain(code, 40)}" if _is_int(at) else _plain(code, 40)
+    return f"Не вышло: {say_name(p)} — {why}."
+
+
+def say_cancelled(p: dict, by: str, why: str | None = None) -> str:
+    if by == "server":
+        text = _SERVER_WHY.get(why or "", _plain(why or "сервер", 40))
+    else:
+        text = _CANCEL_TEXT.get(by, by)
+    return f"Снял «{say_name(p)}»: {text}."
+
+
+def say_leave_expired(p: dict) -> str:
+    return f"«{say_name(p)}» ждёт: твоё «да» устарело, спрошу снова."
+
+
+def say_guard(p: dict) -> str:
+    return f"«{say_name(p)}» ждёт: ты велел охранять здесь, а стройка далеко."
+
+
+def _xy(v: Any) -> dict | None:
+    if isinstance(v, dict):
+        x, y = v.get("x"), v.get("y")
+    elif isinstance(v, (list, tuple)) and len(v) == 2:
+        x, y = v
+    else:
+        return None
+    ok = all(isinstance(a, (int, float)) and not isinstance(a, bool) and math.isfinite(a) for a in (x, y))
+    return {"x": float(x), "y": float(y)} if ok else None
+
+
+def guard_area(st: dict) -> tuple[dict, float, dict] | None:
+    """The guard the owner set with his button (``state.evacuate`` with ``owner``) -> (centre,
+    half-diagonal, box); None — no such guard."""
+    ev = st.get("evacuate") if isinstance(st, dict) else None
+    if not isinstance(ev, dict) or ev.get("owner") is not True:
+        return None
+    box = ev.get("box")
+    if isinstance(box, dict):
+        lt, rb = _xy(box.get("left_top")), _xy(box.get("right_bottom"))
+    elif isinstance(box, (list, tuple)) and len(box) == 2:
+        lt, rb = _xy(box[0]), _xy(box[1])
+    else:
+        return None
+    if lt is None or rb is None:
+        return None
+    center = {"x": (lt["x"] + rb["x"]) / 2, "y": (lt["y"] + rb["y"]) / 2}
+    radius = math.hypot(rb["x"] - lt["x"], rb["y"] - lt["y"]) / 2
+    return center, radius, {"left_top": lt, "right_bottom": rb}
 
 
 def _is_int(v: Any) -> bool:
@@ -130,9 +250,21 @@ class PackageBridge:
         self._note_sent: dict[str, float] = {}       # helper -> time of the last strategist_note event
         self._note_pending: dict[str, str] = {}      # helper -> the latest note held back by the 30 s limit
         self._posted: dict[str, dict] = {}   # package id -> fields of a started plan not yet written
-        self._held_told: dict[str, str] = {}  # helper -> package the voice was told waits for the owner's word
         self._duty_told: dict[str, str] = {}  # package -> duty task the strategist was told it waits for
         self._stray: dict[str, list[int]] = {}  # helper -> plan jobs the mod resumed for no waiting package
+        self.last_stop_seq: dict[str, int] = {}   # helper -> seq of the owner's last «стоп» for it
+        self._waits_told: dict[str, tuple] = {}    # helper -> (package, reason) the voice was told it waits for
+        self._paused_told: set[str] = set()        # packages told they wait for the paused game
+        self._guard_told: dict[str, str] = {}      # package -> the owner's guard it was told it waits for
+        self._task_told: dict[str, str] = {}       # package -> the open task it was told it waits for
+        self._last_state: dict[str, dict] = {}     # helper -> its last state read by the bridge
+        self._lost_at: dict[str, float] = {}       # helper -> when helper_list was last asked about it
+        self._gen = 0                              # grows with every load of the save
+        self._reload_ids: set[str] | None = None   # packages open when the save was loaded
+        self._reconcile_left: set[str] = set()     # helpers whose runs were not yet re-read after a load
+        self._top_checked = False                  # the saved tick was compared with the game's once
+        self._tick_saved_at = -1e12
+        self._reconcile_begun = False
         self._lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ helpers
@@ -188,12 +320,77 @@ class PackageBridge:
             await asyncio.sleep(interval)
 
     def on_reload(self) -> None:
-        """The save was loaded: the mod's seq started over and the jobs belong to the loaded save."""
+        """The save was loaded: the mod's seq started over and the jobs belong to the loaded save.
+        Every open package stands (``paused``, reason ``reloaded``) until the strategist has looked
+        at the loaded world and resumes it; a run the loaded save still has is checked at the next
+        step (``_reconcile``)."""
+        self._gen += 1
         self.cursors.clear()
         self.last_stop.clear()
+        self.last_stop_seq.clear()
         self.acked.clear()
         self._state_at.clear()
+        self._last_state.clear()
+        self._waits_told.clear()
+        self._paused_told.clear()
+        self._stray.clear()
+        for f in self._posted.values():
+            # a plan sent just before the load went to the timeline that was left
+            self._reconcile_left.add(f["helper"])
+        self._posted.clear()
+        led = self.ledger()
+        try:
+            ids = {p["id"] for p in led.data()["packages"]
+                   if isinstance(p, dict) and isinstance(p.get("id"), str) and p.get("status") in L.OPEN}
+            helpers = set(led.helpers())
+        except Exception:  # noqa: BLE001
+            ids, helpers = set(), set()
+        self._reload_ids = (self._reload_ids or set()) | ids
+        self._reconcile_left |= helpers
+        self._reconcile_begun = False
         self.reconcile = True
+        self._save_tick(force=True)
+        for h in sorted(helpers):
+            try:
+                self._pause_reloaded(h)
+            except PartnerError as e:
+                log.info("packages of %s not paused at the load yet: %s", h, e.code)
+
+    def _pause_reloaded(self, h: str) -> None:
+        """Packages of ``h`` open at the load, other than a run (that one needs the body's state):
+        ``paused`` / ``reloaded``; the owner's mark of a pause (``paused_by``) stays."""
+        ids = self._reload_ids or set()
+        tick = self._tick()
+
+        handled: set[str] = set()
+
+        def fn(d):
+            out = []
+            handled.clear()
+            for p in d["packages"]:
+                if p.get("helper") != h or p.get("id") not in ids:
+                    continue
+                handled.add(p["id"])
+                st = p.get("status")
+                if st == "queued" or (st == "paused" and p.get("paused_reason") != "reloaded") or (
+                        st == "posting" and p["id"] not in self._posted):
+                    for k in _POSTING_FIELDS:
+                        p.pop(k, None)
+                    was = p.get("paused_reason") if st == "paused" else None
+                    p.update(status="paused", paused_reason="reloaded", paused_tick=tick, pausing_reason=None,
+                             cut_by=None, stop_seq=None, evac_tick=None)
+                    if was:
+                        p["reloaded_from"] = was
+                    out.append(dict(p))
+            return out
+        paused = self.ledger().mutate(fn)
+        # paused once: a package the strategist resumes after the load is not paused again
+        if self._reload_ids is not None:
+            self._reload_ids -= handled
+        for q in paused:
+            self.notify(h, "package_paused", dict(self._head(q), reason="reloaded",
+                                                  from_step=q.get("from_step", 1),
+                                                  **({"paused_by": "owner"} if q.get("paused_by") == "owner" else {})))
 
     def note_event(self, helper: str, text: str) -> None:
         """A new note of the strategist while the owner wants to see his thoughts: the voice is woken
@@ -253,21 +450,88 @@ class PackageBridge:
                 self.flush_notes()
             except PartnerError as e:
                 log.info("question reminders: %s", e.code)
+            if self.core.start_seq is not None:
+                self.check_top_tick()       # without packages too: the owner's «да» and orders depend on it
             helpers = sorted(led.helpers())
             if not helpers or not led.take_lease(self.owner):
                 return
             await self.core._ensure_started()
             if self.reconcile:
+                # one failed helper (a write or a read that failed) is tried again next step
+                if not self._reconcile_begun:
+                    self._reconcile_begun = True
+                    self._reconcile_left |= set(helpers)
+                for h in sorted(self._reconcile_left):
+                    try:
+                        if h in helpers:
+                            self._pause_reloaded(h)
+                            await self._reconcile(h)
+                        self._reconcile_left.discard(h)
+                    except PartnerError as e:
+                        log.info("package bridge: re-reading %s after the load: %s", h, e.code)
+                if self._reconcile_left:
+                    return
                 self.reconcile = False
-                for h in helpers:
-                    await self._reconcile(h)
+                self._reconcile_begun = False
+                self._reload_ids = None
+            gen = self._gen
             for h in helpers:
                 if not led.take_lease(self.owner):
                     return                       # the lease went to another process: it drives now
+                if gen != self._gen:
+                    return                       # the save was loaded meanwhile: re-read first
                 try:
                     await self._step_helper(h)
                 except PartnerError as e:
                     log.info("package bridge: helper %s: %s", h, e.code)
+
+    def _tick_path(self):
+        return self.ledger().path.with_name(L.FILE + ".tick")
+
+    def _seen_tick(self) -> int | None:
+        try:
+            v = json.loads(self._tick_path().read_text(encoding="utf-8")).get("tick")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return v if _is_int(v) else None
+
+    def _save_tick(self, force: bool = False) -> None:
+        """The newest game tick this save was seen at, beside its packages file (every
+        TICK_SAVE_EVERY_S, and at once after a load): a later server compares it with the game."""
+        tick = self._tick()
+        now = time.time()
+        if tick is None or (not force and now - self._tick_saved_at < TICK_SAVE_EVERY_S):
+            return
+        self._tick_saved_at = now
+        path = self._tick_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({"tick": tick, "at": now}), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as e:
+            log.info("the tick of the save was not written: %s", e)
+
+    def check_top_tick(self) -> None:
+        """Once per process: the game's tick lower than the newest tick a server saw this save at
+        means the save was loaded while no server watched (a restart of the server across a load)."""
+        if self._top_checked:
+            self._save_tick()
+            return
+        tick = self._tick()
+        if tick is None:
+            return
+        self._top_checked = True
+        top = self._seen_tick()
+        if top is not None and tick < top:
+            log.warning("the game's tick %s is older than the save was seen at (%s): the save was loaded",
+                        tick, top)
+            report = getattr(self.core.bridge, "report_reload", None)
+            if callable(report):
+                report(tick, self.core.bridge.last_seq)
+            else:
+                self.on_reload()
+        self._save_tick(force=True)
 
     def _needs_events(self, h: str) -> bool:
         """A run to follow, a stop to lift (``owner_resume``) or a flight to come back from."""
@@ -284,15 +548,64 @@ class PackageBridge:
         return False
 
     async def _step_helper(self, h: str) -> None:
-        await self._finish_posts(h)
-        await self._check_posting(h)
-        if self._needs_events(h):
-            await self._read_events(h)
-            await self._cancel_stray(h)
-            await self._check_running(h)
-        self._expire_evacuate(h)
-        await self._verify(h)
-        await self._maybe_post(h)
+        try:
+            await self._finish_posts(h)
+            await self._check_posting(h)
+            if self._needs_events(h):
+                await self._read_events(h)
+                await self._cancel_stray(h)
+                await self._check_running(h)
+            self._expire_evacuate(h)
+            await self._verify(h)
+            await self._maybe_post(h)
+        except PartnerError as e:
+            if e.code == "no_helper":
+                await self._check_lost(h)
+            raise
+
+    async def _check_lost(self, h: str) -> None:
+        """The body answers ``no_helper``: dead and away bodies come back, a removed one never does —
+        its packages stand (``helper_lost``) for the strategist, and a new body under the same id
+        never starts them by itself."""
+        now = self.core.clock()
+        if now - self._lost_at.get(h, -1e9) < LOST_CHECK_S:
+            return
+        self._lost_at[h] = now
+        try:
+            listed = await self.core._mod("helper_list", {}, None)
+        except PartnerError as e:
+            log.info("helper_list for %s: %s", h, e.code)
+            return
+        rows = [r for r in _as_list(listed.get("helpers")) if isinstance(r, dict) and r.get("id") == h]
+        if rows and rows[0].get("state") != "removed":
+            return
+        self.on_helper_lost(h)
+
+    def on_helper_lost(self, h: str) -> list[dict]:
+        """The body of ``h`` is gone for good: its open packages are paused (``helper_lost``) and the
+        strategist is told; a plan the mod may still hold for it is cut with the body anyway."""
+        tick = self._tick()
+
+        def fn(d):
+            out = []
+            for p in d["packages"]:
+                if p.get("helper") != h or p.get("status") not in ("queued", "posting", "running", "pausing", "paused"):
+                    continue
+                if p.get("status") == "paused" and p.get("paused_reason") == "helper_lost":
+                    continue
+                for k in _POSTING_FIELDS:
+                    p.pop(k, None)
+                p.update(status="paused", paused_reason="helper_lost", paused_tick=tick, pausing_reason=None,
+                         cut_by=None, evac_tick=None)
+                out.append(dict(p))
+            return out
+        qs = self.ledger().mutate(fn)
+        for pid in [pid for pid, f in self._posted.items() if f["helper"] == h]:
+            del self._posted[pid]
+        for q in qs:
+            self.notify(h, "package_paused", dict(self._head(q), reason="helper_lost",
+                                                  from_step=q.get("from_step", 1)))
+        return qs
 
     # ------------------------------------------------------------------ events
     async def _read_events(self, h: str) -> None:
@@ -324,20 +637,32 @@ class PackageBridge:
             return
         if kind == "owner_stop":
             self.last_stop[h] = tick or 0
+            seq = ev.get("seq")
+            self.last_stop_seq[h] = seq
             # the mod cuts the jobs first and says owner_stop after: a plan_done just before it
             # without the owner's text was the owner's stop too
             for p in self.ledger().open_of(h):
-                if (p.get("status") == "paused" and p.get("paused_reason") == "cancelled"
-                        and tick is not None and _is_int(p.get("paused_tick"))
-                        and 0 <= tick - p["paused_tick"] <= STOP_WINDOW_TICKS):
-                    q = self._set(p["id"], paused_reason="owner_stop")
+                if p.get("status") != "paused" or not _is_int(p.get("paused_tick")) or tick is None:
+                    continue
+                near = 0 <= tick - p["paused_tick"] <= STOP_WINDOW_TICKS
+                if p.get("paused_reason") == "cancelled" and near:
+                    q = self._set(p["id"], paused_reason="owner_stop", paused_by="owner", stop_seq=seq)
                     if q is not None:
                         self.notify(h, "package_paused", dict(self._head(q), reason="owner_stop",
-                                                              from_step=q.get("from_step", 1)))
+                                                              paused_by="owner", from_step=q.get("from_step", 1)))
+                elif p.get("paused_reason") == "owner_stop" and p.get("stop_seq") is None and near:
+                    self._set(p["id"], stop_seq=seq)
         elif kind == "owner_resume":
-            for p in self.ledger().open_of(h):
-                if p.get("status") == "paused" and p.get("paused_reason") == "owner_stop":
-                    self._set(p["id"], status="queued")
+            # «продолжай» brings back only what the owner's last «стоп» stopped
+            stopped = [p for p in self.ledger().open_of(h)
+                       if p.get("status") == "paused" and p.get("paused_reason") == "owner_stop"]
+            want = self.last_stop_seq.get(h)
+            if want is None:
+                seqs = [p["stop_seq"] for p in stopped if _is_int(p.get("stop_seq"))]
+                want = max(seqs) if seqs else None
+            for p in stopped:
+                if want is None or p.get("stop_seq") == want:
+                    self._set(p["id"], status="queued", **_PAUSE_FIELDS)
         elif kind == "plan_done" and ev.get("helper") == h:
             for p in self.ledger().open_of(h):
                 if p.get("status") in ("running", "pausing") and p.get("job") == d.get("job"):
@@ -372,7 +697,7 @@ class PackageBridge:
             if (plans and p.get("status") == "paused" and p.get("paused_reason") in reasons
                     and _is_int(p.get("paused_tick")) and tick is not None
                     and 0 <= tick - p["paused_tick"] <= window):
-                self._set(p["id"], status="running", job=plans[0]["job"], paused_reason=None, evac_tick=None)
+                self._set(p["id"], **dict(_PAUSE_FIELDS, status="running", job=plans[0]["job"], evac_tick=None))
                 matched = True
                 break
         if not evac:
@@ -396,7 +721,9 @@ class PackageBridge:
             return
         for p in self.ledger().open_of(h):
             if (p.get("status") == "paused" and p.get("paused_reason") == "evacuate"
-                    and _is_int(p.get("paused_tick")) and tick - p["paused_tick"] > EVAC_RETURN_TICKS):
+                    and _is_int(p.get("paused_tick"))
+                    and not 0 <= tick - p["paused_tick"] <= EVAC_RETURN_TICKS):
+                # a pause «from the future» (a tick of a timeline the load left) counts as expired
                 self._back_to_strategist(p, "evacuate_timeout")
 
     async def _cancel_stray(self, h: str) -> None:
@@ -421,24 +748,36 @@ class PackageBridge:
                 self._set(p["id"], status="verifying", plan=summary, done_tick=tick,
                           verify_at=(tick + VERIFY_TICKS) if tick is not None else None, verify_tries=0)
                 return
-            stop = self.last_stop.get(p["helper"])
-            if p.get("status") == "pausing":
-                reason = "owner_order"
+            h = p["helper"]
+            stop = self.last_stop.get(h)
+            extra: dict = {}
+            if p.get("cut_by") == "owner":
+                # the owner's «хватит» (partner_cancel{all} of the voice) cut it past the bridge: it
+                # holds the others, never comes back by itself, and is marked as his
+                reason = "cancelled"
+                extra = {"paused_by": "owner"}
+            elif p.get("status") == "pausing":
+                reason = p.get("pausing_reason") if p.get("pausing_reason") in RETURNING_REASONS else "owner_order"
             elif code == "owner_hold" or _stopped_by_owner(d) or (
                     stop is not None and tick is not None and 0 <= tick - stop <= STOP_WINDOW_TICKS):
                 reason = "owner_stop"
+                extra = {"paused_by": "owner"}
+                if stop is not None and tick is not None and 0 <= tick - stop <= STOP_WINDOW_TICKS:
+                    extra["stop_seq"] = self.last_stop_seq.get(h)
             elif (_is_int(p.get("evac_tick")) and tick is not None
                   and 0 <= tick - p["evac_tick"] <= STOP_WINDOW_TICKS):
                 reason = "evacuate"     # the mod brings it back after the evacuation (reflex_resumed)
             else:
                 reason = "cancelled"
             q = self._set(p["id"], status="paused", paused_reason=reason, paused_tick=tick, from_step=nxt,
-                          plan=summary)
+                          plan=summary, pausing_reason=None, cut_by=None, **extra)
             if q is not None:
                 data = dict(self._head(q), reason=reason, from_step=nxt)
-                if q.get("paused_for"):
+                if q.get("paused_for") and reason in RETURNING_REASONS:
                     data["order"] = q["paused_for"]
-                self.notify(p["helper"], "package_paused", data)
+                if extra.get("paused_by"):
+                    data["paused_by"] = "owner"
+                self.notify(h, "package_paused", data)
             return
         q = self._set(p["id"], status="failed", plan=summary, done_tick=tick)
         if q is not None:
@@ -446,7 +785,16 @@ class PackageBridge:
             for k in ("text", "at", "failures"):
                 if k in summary:
                     data[k] = summary[k]
-            self.notify(p["helper"], "package_failed", data)
+            # the owner hears the step's own reason when the plan says only «failed»
+            why = code if isinstance(code, str) and code != "failed" else None
+            fails = summary.get("failures") or []
+            if why is None and fails and isinstance(fails[0].get("code"), str):
+                why = fails[0]["code"]
+            at = summary.get("at")
+            if not _is_int(at) and fails and _is_int(fails[0].get("step")):
+                at = fails[0]["step"]
+            data["say"] = say_failed(q, why or "failed", at)
+            self.notify(p["helper"], "package_failed", data, roles=END_ROLES)
 
     async def _check_running(self, h: str) -> None:
         """The plan_done of a running package was not seen (events lost, a restart of the server
@@ -486,7 +834,8 @@ class PackageBridge:
                 if job is not None and job.get("do") == "plan" and job.get("job") == p.get("job"):
                     self._set(p["id"], seq=self.core.start_seq or 0)
                     continue
-                q = self._set(p["id"], status="paused", paused_reason="reloaded", paused_tick=tick)
+                q = self._set(p["id"], status="paused", paused_reason="reloaded", paused_tick=tick,
+                              pausing_reason=None, cut_by=None, evac_tick=None)
                 if q is not None:
                     self.notify(h, "package_paused", dict(self._head(q), reason="reloaded",
                                                           from_step=q.get("from_step", 1)))
@@ -529,7 +878,9 @@ class PackageBridge:
             ok = all(c.get("ok") for c in checks)
             q = self._set(p["id"], status="verified" if ok else "unmet", checks=checks, verified_tick=tick)
             if q is not None:
-                self.notify(h, "package_verified" if ok else "package_unmet", dict(self._head(q), checks=checks))
+                say = say_verified(q) if ok else say_unmet(q, checks)
+                self.notify(h, "package_verified" if ok else "package_unmet",
+                            dict(self._head(q), checks=checks, say=say), roles=END_ROLES)
 
     async def _measure(self, h: str, p: dict, c: dict) -> dict:
         kind = c.get("kind")
@@ -563,6 +914,23 @@ class PackageBridge:
         raise PartnerError("bad_args", f"unknown check {kind!r}")
 
     # ------------------------------------------------------------------ start
+    def _orders_for(self, h: str) -> list[dict]:
+        """The open orders of the owner that hold the packages of ``h``: its own inbox and the shared
+        one (an order no body was named for holds every body, one naming bodies — those)."""
+        boxes = getattr(self.core, "orders", None)
+        if not isinstance(boxes, dict):
+            return []
+        out = [o for o in boxes.get(h, ()) if isinstance(o, dict)]
+        if h != R.SHARED:
+            for o in boxes.get(R.SHARED, ()):
+                if not isinstance(o, dict):
+                    continue
+                named = o.get("helpers")
+                if isinstance(named, list) and named and h not in named:
+                    continue
+                out.append(o)
+        return out
+
     def _order_gate(self, h: str, pkg: dict) -> bool:
         """An open order of the owner holds new packages: a small one is the pilot's next work; a
         large one waits for its own packages (``order``) — those may go, older ones wait."""
@@ -570,33 +938,39 @@ class PackageBridge:
         at = self.acked.get(h)
         if at is not None and tick is not None and 0 <= tick - at < ACK_GRACE_TICKS:
             return True
-        for o in self.core.orders.get(h, ()):
+        for o in self._orders_for(h):
             if o.get("answer_to"):
                 continue                     # an answer to the strategist's question is no new work
             ot = o.get("tick")
-            if tick is not None and _is_int(ot) and tick - ot > ORDER_GATE_TICKS:
+            if tick is not None and _is_int(ot) and not 0 <= tick - ot <= ORDER_GATE_TICKS:
                 continue
             if o.get("size") == "large" and pkg.get("order") == o.get("id"):
                 continue
             return True
         return False
 
-    def _candidate(self, h: str) -> dict | None:
+    def _candidates(self, h: str) -> list[dict]:
+        """The packages of ``h`` that may start now, in order: one paused for an urgent order first
+        (it comes back once that order was taken), then the queue, then one paused for a large order
+        once nothing newer waits."""
         pkgs = self.ledger().open_of(h)
         if any(p.get("status") in ("posting", "running", "pausing") for p in pkgs):
-            return None
+            return []
         if any(p.get("status") == "paused" and p.get("paused_reason") in HOLDING_REASONS for p in pkgs):
-            return None
-        for p in L.next_up(pkgs):
-            if not self._order_gate(h, p) and not self._duty_holds(h, p):
-                return p
-        # a package paused for a large order goes on once nothing newer waits
-        paused = sorted((p for p in pkgs if p.get("status") == "paused" and p.get("paused_reason") == "owner_order"),
-                        key=lambda p: p.get("n", 0))
-        if (paused and not L.next_up(pkgs) and not self._order_gate(h, paused[0])
-                and not self._duty_holds(h, paused[0])):
-            return paused[0]
-        return None
+            return []
+
+        def paused(why):
+            return sorted((p for p in pkgs if p.get("status") == "paused" and p.get("paused_reason") == why),
+                          key=lambda p: p.get("n", 0))
+        queued = L.next_up(pkgs)
+        out = paused("urgent") + queued
+        if not queued:
+            out += paused("owner_order")[:1]
+        return [p for p in out if not self._order_gate(h, p) and not self._duty_holds(h, p)]
+
+    def _candidate(self, h: str) -> dict | None:
+        c = self._candidates(h)
+        return c[0] if c else None
 
     def _duty_holds(self, h: str, pkg: dict) -> bool:
         """A standing task of the strategist with an area (``duty``) keeps the body there: a package
@@ -614,9 +988,73 @@ class PackageBridge:
                         roles=(R.STRATEGIST,))
         return True
 
+    def _task_holds(self, h: str, pkg: dict) -> bool:
+        """An open task of the strategist (not a duty) is the pilot's work between its acts: no
+        package starts on the body until the pilot reports it (the strategist is told once)."""
+        t = next((t for t in L.open_tasks(self.ledger().data(), h) if t.get("duty") is not True), None)
+        pid = pkg.get("id")
+        if t is None:
+            self._task_told.pop(pid, None)
+            return False
+        if self._task_told.get(pid) != t.get("id"):
+            self._task_told[pid] = t.get("id")
+            self.notify(h, "package_paused", dict(self._head(pkg), reason="task", task=t.get("id")),
+                        roles=(R.STRATEGIST,))
+        return True
+
+    def _guard_holds(self, h: str, pkg: dict, st: dict) -> bool:
+        """The owner set a guard with his button (``state.evacuate`` with ``owner``): it is his word to
+        stay there, like a duty — a package that would take the body out of the area waits, and the
+        strategist and the voice are told once per guard."""
+        g = guard_area(st)
+        pid = pkg.get("id")
+        if g is None or not L.package_outside(pkg, g[0], g[1]):
+            self._guard_told.pop(pid, None)
+            return False
+        box = g[2]
+        mark = json.dumps(box, sort_keys=True)
+        if self._guard_told.get(pid) != mark:
+            self._guard_told[pid] = mark
+            self.notify(h, "package_paused", dict(self._head(pkg), reason="guard", area=box,
+                                                  say=say_guard(pkg)),
+                        roles=END_ROLES)
+        return True
+
+    def _tell_waits(self, h: str, pkg: dict, reason: str, loud: bool = True, **extra) -> None:
+        """``package_waits`` for the voice and the strategist: once per (package, reason) while it
+        lasts; the paused game only once per package."""
+        pid = pkg.get("id")
+        if reason == "game_paused":
+            if pid in self._paused_told:
+                return
+            self._paused_told.add(pid)
+        elif self._waits_told.get(h) == (pid, reason):
+            return
+        else:
+            self._waits_told[h] = (pid, reason)
+        self.notify(h, "package_waits", dict({"package": pid, "name": pkg.get("name"), "reason": reason,
+                                              "helper": None if h == R.SHARED else h}, **extra),
+                    roles=WAIT_ROLES, loud=loud)
+
+    async def _pilot_alive(self, h: str) -> bool:
+        fn = getattr(self.core, "pilot_alive", None)
+        if not callable(fn):
+            return True
+        r = fn(h)
+        if inspect.isawaitable(r):
+            r = await r
+        return bool(r)
+
     async def _body_free(self, h: str, pkg: dict | None = None) -> bool:
         st = await self.core._mod("state", {}, h)
-        if isinstance(st.get("job"), dict) or (_is_int(st.get("queue")) and st["queue"] > 0):
+        self._last_state[h] = st
+        job = st.get("job")
+        if isinstance(job, dict):
+            if pkg is not None and job.get("by") == "owner":
+                # the owner's «иди ко мне»: the body follows him and no package starts meanwhile
+                self._tell_waits(h, pkg, "owner_follow")
+            return False
+        if _is_int(st.get("queue")) and st["queue"] > 0:
             return False
         idle = st.get("idle_ticks")
         if _is_int(idle) and idle < IDLE_GRACE_TICKS:
@@ -624,28 +1062,83 @@ class PackageBridge:
         hold = await self.core._mod("owner_hold", {}, h)
         held = hold.get("hold") if isinstance(hold.get("hold"), dict) else {}
         if h not in held:
-            self._held_told.pop(h, None)
+            self._waits_told.pop(h, None)
             return True
-        if pkg is not None and self._held_told.get(h) != pkg.get("id"):
+        if pkg is not None:
             # the owner said «стоп» / «иди сюда» and the package cannot start: he is told once, or he
             # never learns that the body stands waiting for his word
-            self._held_told[h] = pkg.get("id")
             kind = held[h].get("kind") if isinstance(held[h], dict) else None
-            self.notify(h, "package_waits", {"package": pkg.get("id"), "name": pkg.get("name"),
-                                             "reason": "owner_hold", "hold": kind,
-                                             "helper": None if h == R.SHARED else h},
-                        roles=(R.VOICE,))
+            self._tell_waits(h, pkg, "owner_hold", hold=kind)
         return False
 
+    async def _game_paused(self) -> bool:
+        if not self.core.bridge.paused:
+            return False
+        # refresh the observation first: the game may have resumed
+        try:
+            await self.core.bridge.request("hello", channel="poll")
+        except PartnerError:
+            return True
+        return bool(self.core.bridge.paused)
+
+    def _leave_expired(self, data: dict, scope: str, p: dict) -> bool:
+        """The owner did say an explicit «да» to the package's question, but in another timeline of
+        the save or longer ago than the leave lasts: the package waits for a new question."""
+        qid = p.get("approved")
+        found = L.find_question(data, qid, [scope]) if isinstance(qid, str) else None
+        if found is None:
+            return False
+        q = found[1]
+        if q.get("status") != "answered" or not L.said_yes(q.get("said")):
+            return False
+        if q.get("epoch", 0) != L.epoch(data):
+            return True
+        # only its age is wrong: a «да» spent elsewhere or about another thing is no expired one
+        return (L.leave_problem(data, scope, p, p.get("order_tick"), helper=p.get("helper")) is None
+                and L.package_bind_problem(data, scope, qid, p.get("id")) is None)
+
+    def _pause_leave_expired(self, h: str, p: dict) -> None:
+        q = self._set(p["id"], status="paused", paused_reason="leave_expired", paused_tick=self._tick())
+        if q is not None:
+            self.notify(h, "package_paused", dict(self._head(q), reason="leave_expired",
+                                                  from_step=q.get("from_step", 1), say=say_leave_expired(q)),
+                        roles=END_ROLES)
+
+    def _fail(self, h: str, pid: str, code: str, text: str | None, *, unclaim: bool = False) -> None:
+        plan = {"status": "failed", "code": code, "text": (text or "")[:300]}
+        if unclaim:
+            q = self._unclaim(pid, status="failed", plan=plan)
+        else:
+            q = self._set(pid, status="failed", plan=plan)
+        if q is not None:
+            self.notify(h, "package_failed", dict(self._head(q), code=code, text=(text or "")[:300],
+                                                  say=say_failed(q, code)), roles=END_ROLES)
+
     async def _maybe_post(self, h: str) -> None:
+        gen = self._gen
         if h in self.acked:
             # the grace after an ack counts in game ticks: a fresh tick, then the grace may be over
             await self.core.bridge.request("hello", channel="poll")
             tick = self._tick()
             if tick is None or not 0 <= tick - self.acked[h] < ACK_GRACE_TICKS:
                 del self.acked[h]
-        p = self._candidate(h)
-        if p is None or not await self._body_free(h, p):
+        cands = self._candidates(h)
+        if not cands:
+            return
+        if await self._game_paused():
+            # the owner is in the menu: nothing starts, and the pause is no failed try
+            self._tell_waits(h, cands[0], "game_paused", loud=False)
+            return
+        if not await self._pilot_alive(h):
+            self._tell_waits(h, cands[0], "no_pilot", loud=False)
+            return
+        if self._task_holds(h, cands[0]):
+            return
+        if not await self._body_free(h, cands[0]):
+            return
+        st = self._last_state.get(h) or {}
+        p = next((c for c in cands if not self._guard_holds(h, c, st)), None)
+        if p is None or gen != self._gen:
             return
         try:
             # the file can be edited by hand: what goes to the mod is checked again, like any act
@@ -657,12 +1150,18 @@ class PackageBridge:
                 # lasts L.PACKAGE_LEAVE_MAX_AGE; it lifts only the keys its question asked for
                 scope = p.get("leave_scope") if p.get("leave_scope") in (h, R.SHARED) else h
                 data = self.ledger().data()
-                why = L.leave_problem(data, scope, p, p.get("order_tick"), max_age=L.PACKAGE_LEAVE_MAX_AGE)
+                why = L.leave_problem(data, scope, p, p.get("order_tick"), max_age=L.PACKAGE_LEAVE_MAX_AGE,
+                                      helper=p.get("helper"))
                 if why is None:
                     why = L.package_bind_problem(data, scope, p.get("approved"), p.get("id"))
+                if why is not None and self._leave_expired(data, scope, p):
+                    # an old «да» is no silent failure: the strategist asks again
+                    self._pause_leave_expired(h, p)
+                    return
                 if why is not None and V.needs_leave(steps):
                     raise PartnerError("bad_args", why)
-                owner_ok = L.package_leave_keys(data, scope, p) if why is None else None
+                # an empty list of keys goes as no leave at all
+                owner_ok = (L.package_leave_keys(data, scope, p) or None) if why is None else None
             for i, c in enumerate(p.get("verify") or [], 1):
                 V.check_package_check(f"package.verify[{i}]", c)
             on_fail = V.enum("stop", "continue")("package.on_fail", p.get("on_fail", "stop"))
@@ -671,16 +1170,13 @@ class PackageBridge:
             # they brought may be gone while it stood (V.restart_step)
             from_step = V.restart_step(steps, from_step)
         except PartnerError as e:
-            q = self._set(p["id"], status="failed", plan={"status": "failed", "code": e.code,
-                                                           "text": (e.text or "")[:300]})
-            if q is not None:
-                self.notify(h, "package_failed", dict(self._head(q), code=e.code, text=(e.text or "")[:300]))
+            self._fail(h, p["id"], e.code, e.text)
             return
         args: dict = {"on_fail": on_fail}
         if from_step > 1:
             args["from_step"] = from_step
         was = p.get("status")
-        if not self._claim(p["id"], was):
+        if gen != self._gen or not self._claim(p["id"], was):
             return                                   # another process or a cancel got there first
         try:
             mod_steps = [dict(st, args=await self.core._plan_to_blob(st["do"], st.get("args") or {}))
@@ -691,21 +1187,22 @@ class PackageBridge:
                 args["blob"] = await self.core._upload_blob(text)
             else:
                 args["steps"] = mod_steps
+            if gen != self._gen:
+                self._unclaim(p["id"], status=was)
+                return
             # owner_ok: the owner's leave, checked above — the mod allows the steps at «спросить»
             data = await self.core._mod("act", {"do": "plan", "args": args, "replace": False}, h,
                                         mutating=True, owner_ok=owner_ok)
         except PartnerError as e:
-            if e.code == "owner_hold":
+            if e.code in ("owner_hold", GAME_PAUSED):
+                # the owner's word or the menu: no failed try
                 self._unclaim(p["id"], status=was)
                 return
             tries = int(p.get("post_tries") or 0) + 1
             if e.code in TRANSIENT and tries < POST_TRIES:
                 self._unclaim(p["id"], status=was, post_tries=tries)
                 return
-            q = self._unclaim(p["id"], status="failed", plan={"status": "failed", "code": e.code,
-                                                               "text": (e.text or "")[:300]})
-            if q is not None:
-                self.notify(h, "package_failed", dict(self._head(q), code=e.code, text=(e.text or "")[:300]))
+            self._fail(h, p["id"], e.code, e.text, unclaim=True)
             return
         job = data.get("job")
         if not _is_int(job):
@@ -716,6 +1213,7 @@ class PackageBridge:
         if h not in self.cursors or self.cursors[h] > seq:
             self.cursors[h] = seq
         self._state_at[h] = self.core.clock()
+        self._paused_told.discard(p["id"])
         # kept until written: a failed write leaves the package in ``posting`` with its job known,
         # and the next step writes it instead of starting the plan again
         self._posted[p["id"]] = {"helper": h, "job": job, "seq": seq, "started_tick": self._tick(),
@@ -724,12 +1222,16 @@ class PackageBridge:
         await self._finish_posts(h)
 
     def _claim(self, pid: str, was: Any) -> bool:
-        """Compare-and-set ``was`` → ``posting`` in the file: only one bridge sends a package to the mod."""
+        """Compare-and-set ``was`` → ``posting`` in the file: only one bridge sends a package to the mod.
+        ``posting_seq`` — the mod's seq before the plan went: the events after it tell whether it ran."""
+        seq = self.core.bridge.last_seq if _is_int(self.core.bridge.last_seq) else None
+
         def fn(d):
             q = L.find(d, pid)
             if q is None or q.get("status") != was:
                 return False
-            q.update(status="posting", posting_from=was, posting_by=self.owner, posting_at=time.time())
+            q.update(status="posting", posting_from=was, posting_by=self.owner, posting_at=time.time(),
+                     posting_seq=seq)
             return True
         try:
             return bool(self.ledger().mutate(fn))
@@ -761,8 +1263,8 @@ class PackageBridge:
                     return None
                 for k in _POSTING_FIELDS:
                     q.pop(k, None)
-                q.update(status="running", job=f["job"], seq=f["seq"], started_tick=f["started_tick"],
-                         post_tries=0, paused_reason=None, paused_for=None, runs=f["runs"])
+                q.update(**dict(_PAUSE_FIELDS, status="running", job=f["job"], seq=f["seq"],
+                                started_tick=f["started_tick"], post_tries=0, runs=f["runs"]))
                 return dict(q)
             try:
                 q = self.ledger().mutate(fn)
@@ -781,7 +1283,9 @@ class PackageBridge:
 
     async def _check_posting(self, h: str) -> None:
         """A package left in ``posting`` by a process that died between the claim and the write: the
-        body's job decides — a plan there is that package's run, an idle body means it never went."""
+        body's job decides — a plan there is that package's run; on an idle body the events after
+        the claim decide — a ``plan_done`` there is the end of that run (it never runs twice), none
+        means it never went."""
         now = time.time()
 
         def stale(p):
@@ -800,11 +1304,38 @@ class PackageBridge:
             self._unclaim(p["id"], status="running", job=job["job"], seq=self.core.start_seq or 0,
                           started_tick=self._tick())
         elif job is None and queue == 0:
+            done = await self._posted_plan_done(h, p)
+            if done is not None:
+                d, tick = done
+                log.info("package %s: its plan %s ended while no process watched", p["id"], d.get("job"))
+                q = self._unclaim(p["id"], status="running", job=d.get("job"), seq=self.core.start_seq or 0)
+                if q is not None:
+                    self._plan_done(q, d, tick)
+                return
             self._unclaim(p["id"], status=p.get("posting_from") or "queued")
 
-    # ------------------------------------------------------------------ the owner's large order, cancel
-    async def on_large_order(self, h: str, order: dict) -> None:
-        """A new large order: the running package finishes its step and pauses (the new one first)."""
+    async def _posted_plan_done(self, h: str, p: dict) -> tuple[dict, int | None] | None:
+        """The ``plan_done`` of the body after the package's claim (``posting_seq``), if the mod has it."""
+        since = p.get("posting_seq")
+        if not _is_int(since):
+            return None
+        try:
+            data = await self.core.poller.events(h, since, 200, 5.0)
+        except PartnerError as e:
+            log.info("events of %s after the claim of %s: %s", h, p.get("id"), e.code)
+            return None
+        n = len(p["steps"]) if isinstance(p.get("steps"), list) else None
+        for ev in _as_list(data.get("events")):
+            d = ev.get("data") if isinstance(ev, dict) and isinstance(ev.get("data"), dict) else None
+            if (d is not None and ev.get("kind") == "plan_done" and ev.get("helper") == h
+                    and _is_int(ev.get("seq")) and ev["seq"] > since and _is_int(d.get("job"))
+                    # a plan of another length is the pilot's own, not this package's
+                    and (n is None or not _is_int(d.get("steps")) or d["steps"] == n)):
+                return d, ev.get("tick") if _is_int(ev.get("tick")) else self._tick()
+        return None
+
+    # ------------------------------------------------------------------ the owner's orders, cancel
+    async def _pause_at_boundary(self, h: str, order: dict, why: str) -> None:
         for p in self.ledger().open_of(h):
             if p.get("status") != "running" or not _is_int(p.get("job")):
                 continue
@@ -813,7 +1344,54 @@ class PackageBridge:
             except PartnerError as e:
                 log.info("package %s: cannot stop at the step boundary: %s", p.get("id"), e.code)
                 continue
-            self._set(p["id"], status="pausing", paused_for=order.get("id"))
+            job = p["job"]
+
+            def mark(d, pid=p["id"], job=job):
+                for q in d["packages"]:     # the run may have ended while the mod answered
+                    if q.get("id") == pid and q.get("status") == "running" and q.get("job") == job:
+                        q.update(status="pausing", paused_for=order.get("id"), pausing_reason=why)
+            self.ledger().mutate(mark)
+
+    async def on_large_order(self, box: str, order: dict) -> None:
+        """A new large order: the running package finishes its step and pauses (the new one first).
+        An order in the shared inbox (``box`` roles.SHARED) pauses the packages of every body it is
+        for (``order.helpers``, or all)."""
+        if box == R.SHARED:
+            named = order.get("helpers")
+            helpers = sorted(set(named) if isinstance(named, list) and named else self.ledger().helpers())
+        else:
+            helpers = [box]
+        for h in helpers:
+            if isinstance(h, str) and L.HELPER_RE.match(h):
+                await self._pause_at_boundary(h, order, "owner_order")
+
+    async def on_urgent_order(self, h: str, order: dict) -> None:
+        """An urgent small order for ``h``: the running package finishes its step and pauses
+        (``urgent``); it comes back by itself once the pilot took the order and the body is idle
+        again — before the queue."""
+        await self._pause_at_boundary(h, order, "urgent")
+
+    def on_hold_released(self, h: str, order_id: str | None) -> list[dict]:
+        """A new order of the owner lifted his hold on ``h``: the packages his «стоп» stopped do not
+        come back with a later «продолжай» — they are ``replaced`` by the order, and the strategist
+        decides (resume or cancel). ``paused_tick`` stays the tick of his stop: this very order, said
+        after it, lets the strategist resume."""
+
+        def fn(d):
+            out = []
+            for p in d["packages"]:
+                if (p.get("helper") == h and p.get("status") == "paused"
+                        and p.get("paused_reason") == "owner_stop"):
+                    p.update(paused_reason="replaced", paused_for=order_id, stop_seq=None)
+                    out.append(dict(p))
+            return out
+        qs = self.ledger().mutate(fn)
+        for q in qs:
+            data = dict(self._head(q), reason="replaced", from_step=q.get("from_step", 1), paused_by="owner")
+            if order_id:
+                data["order"] = order_id
+            self.notify(h, "package_paused", data)
+        return qs
 
     def on_small_ack(self, h: str) -> None:
         """A small order left the inbox: the pilot's first act for it has a moment before a package."""
@@ -821,33 +1399,54 @@ class PackageBridge:
         if tick is not None:
             self.acked[h] = tick
 
-    def on_cancel_all(self, h: str) -> None:
+    def on_cancel_all(self, h: str, *, by: str | None = None) -> None:
         """``partner_cancel{all:true}`` of any role (the voice carries out a free-form «хватит»): the
-        waiting packages stand too — none starts on the freed body until the strategist resumes it."""
+        waiting packages stand too — none starts on the freed body until the strategist resumes it.
+        ``by`` "owner" (the voice) marks the pause as the owner's (``paused_by``): the strategist may
+        not resume it without a new order of his."""
         tick = self._tick()
+        owner = by == "owner"
 
         def fn(d):
             out = []
             for p in d["packages"]:
                 if p.get("helper") != h:
                     continue
-                if p.get("status") == "queued" or (p.get("status") == "paused"
-                                                   and p.get("paused_reason") == "owner_order"):
-                    p.update(status="paused", paused_reason="cancel_all", paused_tick=tick)
+                st = p.get("status")
+                if st == "queued" or (st == "paused" and p.get("paused_reason") in RETURNING_REASONS):
+                    p.update(status="paused", paused_reason="cancel_all", paused_tick=tick, pausing_reason=None)
+                    if owner:
+                        p["paused_by"] = "owner"
+                    out.append(dict(p))
+                elif st in ("running", "pausing") and owner:
+                    p["cut_by"] = "owner"        # its plan_done{cancelled} comes next
+                elif (owner and st == "paused" and p.get("paused_reason") == "cancelled"
+                      and p.get("paused_by") != "owner" and tick is not None and _is_int(p.get("paused_tick"))
+                      and 0 <= tick - p["paused_tick"] <= STOP_WINDOW_TICKS):
+                    # its plan_done{cancelled} was read before this call came: the cut was his too
+                    p["paused_by"] = "owner"
                     out.append(dict(p))
             return out
         for q in self.ledger().mutate(fn):
-            self.notify(h, "package_paused", dict(self._head(q), reason="cancel_all",
-                                                  from_step=q.get("from_step", 1)))
+            data = dict(self._head(q), reason=q.get("paused_reason") or "cancel_all",
+                        from_step=q.get("from_step", 1))
+            if owner:
+                data["paused_by"] = "owner"
+            self.notify(h, "package_paused", data)
 
-    async def cancel(self, h: str, pid: str) -> dict:
-        """``partner_ledger{action:"cancel"}``: the package leaves; its running plan is cancelled now."""
+    async def cancel(self, h: str, pid: str, *, by: str = "strategist", why: str | None = None) -> dict:
+        """``partner_ledger{action:"cancel"}`` and the server's own cancels: the package leaves; its
+        running plan is cancelled now; ``package_cancelled`` tells the roles and the owner who did it."""
+        by = by if by in CANCEL_BY else "server"
+
         def fn(d):
             p = L.find(d, pid)
-            if p is None or p.get("helper") != h:
+            if p is None or p.get("helper") != h or p.get("status") not in L.OPEN:
+                # an ended package stays as it ended: no second end, no «Снял» for the owner
                 raise PartnerError("not_found", f"id: no open package {pid}")
             before = p.get("status")
             p["status"] = "cancelled"
+            p["cancelled_by"] = by
             return dict(p, was=before)
         p = self.ledger().mutate(fn)
         out = {"cancelled": pid, "was": p["was"]}
@@ -857,4 +1456,10 @@ class PackageBridge:
                 out["job"] = p["job"]
             except PartnerError as e:
                 out["warning"] = f"the plan job {p['job']} was not cancelled: {e.code}"
+        data = dict(self._head(p), by=by, was=p["was"], say=say_cancelled(p, by, why))
+        if p.get("order"):
+            data["order"] = p["order"]
+        if why:
+            data["why"] = why
+        self.notify(h, "package_cancelled", data, roles=END_ROLES)
         return out

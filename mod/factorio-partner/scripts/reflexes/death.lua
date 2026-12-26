@@ -8,7 +8,10 @@
 --
 -- Возрождение: через 600 тиков после смерти, на той же поверхности, у
 -- force.get_spawn_position(surface), новое тело `character` с пустым инвентарём (вещи остались
--- в трупе), сила та же. Тело отдаётся ядру через registry.set_body, громкое respawned{pos}.
+-- в трупе), сила та же. Тело отдаётся ядру через registry.set_body, громкое respawned{pos, corpse?, said}.
+--
+-- Слово хозяину: при смерти и возрождении тело само пишет в чат одну строку (место трупа меткой
+-- [gps]); в событиях стоит said=true — голосу повторять не нужно.
 -- Места нет — повтор каждые 5 с (до 12 раз), потом reflex_done{type:"respawn", outcome:"failed"}
 -- и помощник остаётся мёртвым (helper_spawn — после перезарядки). Помощника удалили или
 -- заспавнили заново, пока он был мёртв, — возрождение отменяется.
@@ -16,14 +19,21 @@
 -- Последний труп: при смерти в состояние рефлексов пишется `corpse = {pos, surface, tick, taken?}`
 -- (место трупа из on_post_entity_died, иначе — место смерти; tick — тик смерти, он же
 -- character_corpse_tick_of_death у трупа). Его находит pickup{corpse:true}; запись переживает
--- возрождение и заменяется следующей смертью.
+-- возрождение. Все неподобранные трупы (последние CORPSES_MAX) — список `corpses` тех же записей: тело,
+-- погибшее второй раз по дороге к первому трупу, забирает оба.
 --
 -- Броня после возрождения: пока новое тело живёт меньше REARM_TICKS, раз в секунду проверяется
 -- слот брони — пуст, а в карманах броня (тело-игрок, вещи из сундука) — надевается лучшая
 -- (scripts/lib/armor.lua auto_wear), шумное armor_equipped{item, armor}.
+--
+-- Крючки для других рефлексов: M.hooks.died[имя] = fn(helper, {tick, pos, surface}) — в on_died (тело
+-- ещё alive); M.hooks.corpse_taken[имя] = fn(helper, {tick, pos, surface, complete, more}) — после каждого
+-- подбора своего трупа (complete — труп пуст, more — остались другие свои трупы). surface — индекс поверхности. Вызов под pcall.
 local util = require("scripts.core.util")
 local events = require("scripts.core.events")
 local registry = require("scripts.core.registry")
+local err = require("scripts.core.err")
+local ops = require("scripts.core.ops")
 local armor = require("scripts.lib.armor")
 local C = require("scripts.reflexes.common")
 
@@ -38,9 +48,55 @@ M.REARM_TICKS = 36000   -- 10 мин после возрождения мод с
 
 local CHAR = { { filter = "type", type = "character" } }
 
+M.CORPSES_MAX = 10
+M.CORPSE_TICKS = 54000 -- столько игра хранит труп (15 минут)
+M.CORPSE_RADIUS = 3   -- насколько далеко от записанного места лежит труп этого тела
+
+M.hooks = { died = {}, corpse_taken = {} }
+
+local function fire(list, id, info)
+  local names = {}
+  for name in pairs(list) do names[#names + 1] = name end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    local ok, e = pcall(list[name], id, info)
+    if not ok then err.count_module_error("death hook " .. name, e) end
+  end
+end
+
+local function surface_name(index)
+  local s = index ~= nil and game.get_surface(index) or nil
+  if s ~= nil and s.valid then return s.name end
+  return nil
+end
+
+local function gps(pos, surf)
+  local tag = string.format("[gps=%.0f,%.0f", pos.x, pos.y)
+  if surf ~= nil then tag = tag .. "," .. surf end
+  return tag .. "]"
+end
+
+--- Одна строка в чат от имени тела (оно может быть мёртвым). → true, если сказано.
+local function say(id, text)
+  local ok = pcall(ops.say, { text = text }, { helper_id = id })
+  return ok
+end
+
 local function announce(id, d, corpse)
   d.announced = true
-  events.emit(id, "died", { pos = d.pos, corpse = corpse })
+  local surf = surface_name(d.surface)
+  local left = math.max(0, math.ceil((d.tick + M.RESPAWN_TICKS - game.tick) / 60))
+  local said = say(id, "Погиб у " .. gps(corpse or d.pos, surf) .. ". Вернусь через " .. left .. " с.")
+  events.emit(id, "died", { pos = d.pos, corpse = corpse, surface = surf, respawn_s = left, said = said })
+end
+
+--- Записи неподобранных трупов, от старого к новому (новый список).
+local function own_corpses(st)
+  local out = {}
+  for _, c in ipairs(st.corpses or { st.corpse }) do
+    if not c.taken and (c == st.corpse or game.tick - c.tick < M.CORPSE_TICKS) then out[#out + 1] = c end
+  end
+  return out
 end
 
 function M.on_died(e)
@@ -55,8 +111,13 @@ function M.on_died(e)
     tick = game.tick, unit = ent.unit_number, pos = util.pos(ent.position),
     surface = ent.surface.index, force = ent.force.name, announced = false, retries = 0,
   }
+  local list = own_corpses(st)
   st.corpse = { pos = util.pos(ent.position), surface = ent.surface.index, tick = game.tick }
+  list[#list + 1] = st.corpse
+  if #list > M.CORPSES_MAX then table.remove(list, 1) end
+  st.corpses = list
   st.rearm = { dead_unit = ent.unit_number }
+  fire(M.hooks.died, id, { tick = game.tick, pos = util.pos(ent.position), surface = ent.surface.index })
 end
 
 function M.on_post_died(e)
@@ -74,16 +135,57 @@ function M.on_post_died(e)
   end
 end
 
---- Последний труп помощника: {pos, surface (индекс), tick, taken?} или nil.
+--- Последний неподобранный труп помощника (все забраны — просто последний): {pos, surface (индекс), tick,
+--- taken?} или nil.
 function M.last_corpse(helper)
   local st = C.state(helper, false)
-  return st and st.corpse or nil
+  if st == nil then return nil end
+  local list = own_corpses(st)
+  return list[#list] or st.corpse
 end
 
---- Свой труп забран целиком (pickup{corpse:true}): второй раз его не ищем.
-function M.corpse_taken(helper)
-  local c = M.last_corpse(helper)
-  if c ~= nil then c.taken = true end
+--- Тик смерти трупа (nil — движок не говорит).
+local function tick_of_death(e)
+  local ok, t = pcall(function() return e.character_corpse_tick_of_death end)
+  if ok then return t end
+  return nil
+end
+
+--- Запись о трупе e, если это труп именно этого тела (тик смерти и место совпадают), иначе nil. Труп
+--- хозяина и других помощников — nil.
+function M.own_record(helper, e)
+  local st = C.state(helper, false)
+  if st == nil or e == nil or not e.valid then return nil end
+  local t = tick_of_death(e)
+  if t == nil then return nil end
+  local last = st.corpse
+  local list = own_corpses(st)
+  if last ~= nil and last.taken then list[#list + 1] = last end
+  for _, c in ipairs(list) do
+    if c.pos ~= nil and c.tick == t and c.surface == e.surface.index
+        and util.dist(util.xy(e.position), util.xy(c.pos)) <= M.CORPSE_RADIUS then
+      return c
+    end
+  end
+  return nil
+end
+
+function M.is_own_corpse(helper, e)
+  return M.own_record(helper, e) ~= nil
+end
+
+--- Свой труп подобран (pickup{corpse:true}, extract из своего трупа). info = {complete = bool}:
+--- complete=false — взято не всё, труп остаётся в списке; без info — как complete=true. record — запись
+--- этого трупа (own_record), без неё — последний.
+function M.corpse_taken(helper, info, record)
+  local st = C.state(helper, false)
+  local c = record or M.last_corpse(helper)
+  local complete = info == nil or info.complete ~= false
+  if c ~= nil and complete then c.taken = true end
+  fire(M.hooks.corpse_taken, helper, {
+    tick = game.tick, pos = c and c.pos or nil, surface = c and c.surface or nil, complete = complete,
+    more = st ~= nil and own_corpses(st)[1] ~= nil,
+  })
 end
 
 --- Броня после возрождения (см. шапку): новое тело, слот пуст, в карманах броня → надеть.
@@ -141,7 +243,15 @@ local function respawn(id, st, d, tick)
   registry.set_body(id, body)
   st.death = nil
   C.body_state(id, body)
-  events.emit(id, "respawned", { pos = util.pos(body.position) })
+  local c = st.corpse
+  local corpse
+  if c ~= nil and not c.taken and c.pos ~= nil then
+    corpse = { pos = util.pos(c.pos), surface = surface_name(c.surface) }
+  end
+  local text = "Вернулся."
+  if corpse ~= nil then text = text .. " Мой труп — " .. gps(corpse.pos, corpse.surface) .. "." end
+  local said = say(id, text)
+  events.emit(id, "respawned", { pos = util.pos(body.position), corpse = corpse, said = said })
 end
 
 function M.sweep(tick)

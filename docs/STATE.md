@@ -32,6 +32,14 @@
   30 тиков). `busy_share` — доля времени с активной задачей за последние 10 минут игрового времени
   (0…1, два знака; поля нет, пока учёт не накопил данных), `busy_window` — сколько тиков вошло в эту
   оценку (до 36000). Учёт — `scripts/core/metrics.lua`, по `jobs.active`; очередь не меняет.
+- `job.by` — кто поставил задачу, если не агент: `"owner"` — слово хозяина, `"reflex"` — рефлекс или возврат к
+  делу после отступления.
+- Только когда есть: `hold` — `{kind:"stop"│"come", tick, named, by, failed?}`, хозяин держит тело (EVENTS.md
+  «Слово хозяина»); `flee` — `{since_tick, threat:{name, pos}}`, тело отступает; `evacuate` — охрана построек:
+  `{owner, phase:"watch"│"evac"│"retreat"│"away"│"restore", box, held, in_corpse?, waiting?, blind?,
+  remove_after?}` (`owner` — поставил хозяин, `held` — построек в карманах и трупе, `waiting` — почему возврат
+  ждёт, `blind` — часть области не видна, `remove_after` — охрану снимут после возврата).
+- `reflexes` — типы включённых рефлексов по порядку набора (`{}` — ни одного).
 - `players` — все игроки сейва; `surface`/`pos` — только у онлайн-игроков с телом, `dist` — если они
   на поверхности помощника.
 - `near.enemies` — только в видимых чанках, радиус 32 клетки, до 20 ближайших `{name, pos, dist}`;
@@ -329,14 +337,16 @@ resource?, note?}`:
 Без аргументов (любой аргумент — `bad_args`) и без помощника; только чтение. Хозяин меняет их в игре
 (Настройки → Настройки модов → Карта); значения в ответе уже проверены и приведены к границам.
 ```
-{perms:{take_chests, take_lines, take_inputs, build, superforced, deconstruct_own, deconstruct_owner,
-        set_recipe, chop, smelt, spend, shoot, turrets, upkeep, attack_nests, walk_far, leave_planet, auto},
+{helper_name,
+ perms:{take_chests, take_lines, take_inputs, build, superforced, deconstruct_own, deconstruct_owner,
+        rotate_owner, set_recipe, chop, smelt, spend, shoot, turrets, upkeep, attack_nests, walk_far, leave_planet, auto},
  limits:{spend, far},
  agents:{helpers, pilot_model, strategist_model, thoughts, voice_pause,
          budget:{strategist, voice_only, weekly}},
  combat:{flee_health, auto_armor, turret_standoff, turret_gap},
  chat:{answer_every, reply_lines}}
 ```
+- `helper_name` — имя помощника из настройки `partner-helper-name`, как его показывает мод.
 - `perms` — `"auto"` (сам) │ `"ask"` (спросить) │ `"deny"` (нельзя); ключи — как настройки `partner-perm-…`
   без префикса, дефисы заменены на `_`. Что каждая значит — README.md «Настройки».
 - `limits.spend` — сколько предметов может потратить одна задача стройки без вопроса (по умолчанию 200);

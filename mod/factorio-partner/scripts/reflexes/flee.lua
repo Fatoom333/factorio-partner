@@ -25,7 +25,11 @@
 --     мод запоминает задачи, которые оно снимет (активную и очередь, без задач рефлексов, не больше
 --     RESUME_MAX; у mine — остаток count; план plan — с текущего шага, M.resume_args модуля). Отступление удалось (outcome ok), врага ближе radius нет,
 --     здоровье ≥ resume_health, а агент за это время ничего не поставил — мод ставит их снова и шлёт
---     громкое reflex_resumed{type:"flee", jobs:[{job, do}]}. Не дождался за RESUME_WAIT или вернулся
+--     громкое reflex_resumed{type:"flee", jobs:[{job, do}], dropped?:[{do, why:"progress_unknown"}]}.
+--     Модуль задачи говорит, с чего продолжить, через resume_args(task): остаток (craft, collect, mine),
+--     текущий шаг (plan); false — прогресс неизвестен, задача молча не возвращается, а попадает в dropped
+--     (если вернуть было нечего — reflex_resumed{jobs:[], reason:"progress_unknown", dropped}).
+--     Начав отступление, помощник одной строкой пишет в чат «Отхожу от <враг>.» (раз за эпизод). Не дождался за RESUME_WAIT или вернулся
 --     уже RESUME_LIMIT раз за RESUME_WINDOW — reflex_resumed{jobs:[], reason:"timeout"│"too_often"}.
 --     Агент сам что-то поставил — возврат молча отменяется (решил агент).
 --     hold хозяина («стоп», docs/EVENTS.md «Слово хозяина»): отступление идёт всё равно (задача ходьбы
@@ -40,6 +44,7 @@ local owner = require("scripts.core.owner")
 local jobs = require("scripts.core.jobs")
 local C = require("scripts.reflexes.common")
 local perms = require("scripts.core.perms")
+local ops = require("scripts.core.ops")
 
 local M = {}
 M.name = "reflexes.flee"
@@ -204,9 +209,11 @@ local function gated(t, rec)
   return rec
 end
 
---- Задачи помощника, которые снимет отступление: {{do, args, perm_gate?, owner_ok?}, ...} (без задач рефлексов).
+--- Задачи помощника, которые снимет отступление: {{do, args, perm_gate?, owner_ok?}, ...} (без задач
+--- рефлексов) и список «не вернутся молча»: {{do, why = "progress_unknown"}, ...} — задачи, чей
+--- прогресс модуль не смог сказать (resume_args вернул false или упал): агент решает сам.
 local function snapshot(id)
-  local out = {}
+  local out, dropped = {}, {}
   local list = {}
   local active = jobs.active(id)
   if active ~= nil then list[1] = active end
@@ -218,9 +225,13 @@ local function snapshot(id)
     local mod = jobs.actions[t["do"]]
     if not (type(req) == "string" and req:sub(1, 7) == "reflex:") and type(t.args) == "table"
         and mod ~= nil and mod.resume_args ~= nil then
-      -- план (actions/plan.lua) продолжается с текущего шага, а не с начала
+      -- модуль знает, с чего продолжить (остаток, текущий шаг); false — прогресс неизвестен
       local ok, args = pcall(mod.resume_args, t)
-      if ok and type(args) == "table" then out[#out + 1] = gated(t, { ["do"] = t["do"], args = args }) end
+      if ok and type(args) == "table" then
+        out[#out + 1] = gated(t, { ["do"] = t["do"], args = args })
+      elseif not ok or args == false then
+        dropped[#dropped + 1] = { ["do"] = t["do"], why = "progress_unknown" }
+      end
     elseif not (type(req) == "string" and req:sub(1, 7) == "reflex:") and type(t.args) == "table" then
       local args = util.copy(t.args)
       local done = t.progress and t.progress.done
@@ -231,7 +242,7 @@ local function snapshot(id)
       out[#out + 1] = gated(t, { ["do"] = t["do"], args = args })
     end
   end
-  return out
+  return out, dropped
 end
 
 --- Контекст повторной постановки задачи из снимка: запрос агента остаётся под гейтом разрешений
@@ -302,13 +313,19 @@ function M.consider(id, entity, params, tick, st, health)
   if C.health(entity, health) > (params.health or perms.combat().flee_health / 100) then return false end
   local threat = find_threat(entity, params, st, tick)
   if threat == nil then return false end
-  local saved = snapshot(id) -- до замены очереди задачей отступления
+  local saved, dropped = snapshot(id) -- до замены очереди задачей отступления
   local ok, reason = start_leg(id, entity, st, params, threat, tick, 1, nil, saved)
   if ok then
     local f = st.flee
+    f.dropped = dropped
     events.emit(id, "reflex_fired", { type = "flee", detail = {
       job = f.job, to = util.pos(f.goal), threat = threat.name, dist = util.round1(threat.dist),
     } })
+    -- хозяину — одна строка за эпизод (повторные отступления подряд молчат)
+    if st.flee_said == nil or tick - st.flee_said > M.EPISODE then
+      pcall(ops.say, { text = "Отхожу от " .. tostring(threat.name) .. "." }, { helper_id = id, entity = entity })
+    end
+    st.flee_said = tick
     return true
   end
   -- даже не начал: громко — один раз, потом молчим, пока причина та же
@@ -376,8 +393,10 @@ local function progress(id, entity, st, tick)
     if near == nil then
       st.flee_fail = nil
       finish(id, entity, st, tick, "ok", { legs = f.legs })
-      if f.resume ~= nil and f.resume[1] ~= nil then
-        st.resume = { tasks = f.resume, until_tick = tick + M.RESUME_WAIT }
+      local has_tasks = f.resume ~= nil and f.resume[1] ~= nil
+      local has_dropped = f.dropped ~= nil and f.dropped[1] ~= nil
+      if has_tasks or has_dropped then
+        st.resume = { tasks = f.resume or {}, dropped = f.dropped, until_tick = tick + M.RESUME_WAIT }
       end
       return
     end
@@ -385,7 +404,11 @@ local function progress(id, entity, st, tick)
       return finish(id, entity, st, tick, "failed", { reason = "still_threatened", legs = f.legs })
     end
     local ok, reason = start_leg(id, entity, st, f.p, near, tick, f.legs + 1, nil, f.resume)
-    if not ok then finish(id, entity, st, tick, "failed", { reason = reason, legs = f.legs }) end
+    if ok then
+      st.flee.dropped = f.dropped
+    else
+      finish(id, entity, st, tick, "failed", { reason = reason, legs = f.legs })
+    end
     return
   end
   if code == "cancelled" then
@@ -402,17 +425,21 @@ local function progress(id, entity, st, tick)
     local near = C.enemies(entity, f.p.radius)[1]
     local threat = near ~= nil and { name = near.name, pos = near.pos } or f.threat
     ok = start_leg(id, entity, st, f.p, threat, tick, f.legs, tried, f.resume)
+    if ok then st.flee.dropped = f.dropped end
   end
   if not ok then finish(id, entity, st, tick, "failed", { reason = code or "unknown", legs = f.legs }) end
 end
 
 -- ------------------------------------------------------------------ возврат к делу
 
-local function resumed(id, made, reason)
-  events.emit(id, "reflex_resumed", { type = "flee", jobs = made, reason = reason }, { loud = true })
+local function resumed(id, made, reason, dropped)
+  local data = { type = "flee", jobs = made, reason = reason }
+  if dropped ~= nil and dropped[1] ~= nil then data.dropped = dropped end
+  events.emit(id, "reflex_resumed", data, { loud = true })
 end
 
---- После удачного отступления: здоровье и тишина — поставить снятые задачи снова.
+--- После удачного отступления: здоровье и тишина — поставить снятые задачи снова. Задачи, чей
+--- прогресс неизвестен, не возвращаются молча: они в dropped события, дальше решает агент.
 local function resume_check(id, entity, st, tick)
   local r = st.resume
   if r == nil or st.flee ~= nil then return end
@@ -421,21 +448,22 @@ local function resume_check(id, entity, st, tick)
   if p == nil or p.resume == false then st.resume = nil return end
   if tick > r.until_tick then
     st.resume = nil
-    return resumed(id, {}, "timeout")
+    return resumed(id, {}, "timeout", r.dropped)
   end
   if C.health(entity) < (p.resume_health or 0.8) then return end
   if C.enemies(entity, p.radius)[1] ~= nil then return end
   if jobs.held(id) ~= nil then
     st.resume = nil
-    return resumed(id, {}, "owner_hold") -- хозяин сказал «стоп»: к делу без его слова не возвращаемся
+    return resumed(id, {}, "owner_hold", r.dropped) -- хозяин сказал «стоп»: к делу без его слова не возвращаемся
   end
+  st.resume = nil
+  if r.tasks[1] == nil then return resumed(id, {}, "progress_unknown", r.dropped) end
   local recent = {}
   for _, t in ipairs(st.resumes or {}) do
     if tick - t < M.RESUME_WINDOW then recent[#recent + 1] = t end
   end
   st.resumes = recent
-  st.resume = nil
-  if #recent >= M.RESUME_LIMIT then return resumed(id, {}, "too_often") end
+  if #recent >= M.RESUME_LIMIT then return resumed(id, {}, "too_often", r.dropped) end
   recent[#recent + 1] = tick
   local made = {}
   for _, t in ipairs(r.tasks) do
@@ -443,7 +471,7 @@ local function resume_check(id, entity, st, tick)
       M.resume_ctx(t, { helper_id = id, request_id = M.RESUME_REQ, entity = entity, tick = tick }))
     if ok then made[#made + 1] = { job = res.job, ["do"] = t["do"] } end
   end
-  resumed(id, made, made[1] == nil and "rejected" or nil)
+  resumed(id, made, made[1] == nil and "rejected" or nil, r.dropped)
 end
 
 -- ------------------------------------------------------------------ раз в 10 тиков

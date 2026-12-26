@@ -14,6 +14,8 @@
 -- не снимает — он уже в очереди крафта персонажа, как у игрока.
 local inv = require("scripts.lib.inventory")
 local bgcraft = require("scripts.core.bgcraft")
+local registry = require("scripts.core.registry")
+local util = require("scripts.core.util")
 
 local M = {}
 M.name = "craft"
@@ -124,6 +126,26 @@ function M.tick(task, ctx)
     end
   end
   return nil
+end
+
+--- Продолжить после отступления: остаток count по сделанному (прирост основного продукта в карманах
+--- с начала задачи). nil — всё сделано; false — задача шла, а базы для подсчёта нет.
+function M.resume_args(task)
+  local a = task.args
+  if type(a) ~= "table" then return false end
+  if task.started_tick == nil then return util.copy(a) end -- ещё не начата
+  if task.product == nil or task.base == nil then return false end
+  local done = type(task.progress) == "table" and task.progress.done or 0
+  local _, h = registry.alive(task.helper)
+  if h ~= nil and h.valid then
+    -- прирост в карманах не больше того, что эта задача ставила в очередь (чужое пришедшее не в счёт)
+    local by_stock = math.min(math.floor(crafted(task, h) / (task.amount or 1)), task.started or a.count)
+    if by_stock > done then done = by_stock end
+  end
+  local out = util.copy(a)
+  out.count = a.count - done
+  if out.count <= 0 then return nil end
+  return out
 end
 
 --- Снять свой крафт: записи очереди, добавленные этой задачей (после queue_entries).

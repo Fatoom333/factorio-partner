@@ -121,8 +121,20 @@ local function world(opts)
   return W
 end
 
+local perms = require("scripts.core.perms")
+
+--- Постройка помощника (записана как своя), как после его place.
 local function build(name, pos, dir, force)
-  return S.nauvis.create_entity{ name = name, position = pos, force = force or "player", direction = dir }
+  local e = S.nauvis.create_entity{ name = name, position = pos, force = force or "player", direction = dir }
+  if (force == nil or force == "player") and perms.mark_own ~= nil then perms.mark_own(e, "h1") end
+  return e
+end
+
+--- Постройка хозяина: поставил игрок (last_user), в «свои» помощника не записана.
+local function owners(e, player)
+  rawset(e, "last_user", player or { name = "Tartaluga", index = 1 })
+  if perms.forget_own ~= nil then perms.forget_own(e.unit_number) end
+  return e
 end
 
 --- Буры, машина с рецептом, сундук и две ленты в AREA.
@@ -443,7 +455,7 @@ S.suite("reflex_evacuate", {
   { "разрешения: разбор построек хозяина и стройка — по owner_ok или «сам»; «нельзя» — отказ", function()
       world()
       local b = base()
-      rawset(b.drill, "last_user", { name = "Tartaluga" })
+      owners(b.drill)
       S.owner_ok = nil
       local e = S.err(set{ { type = "evacuate", area = AREA } }, "needs_owner_ok")
       S.eq(e.data.perm, "deconstruct-owner")
@@ -754,7 +766,7 @@ S.suite("reflex_evacuate", {
       S.owner_ok = nil
       -- постройка хозяина в дальней области: отказ too_far раньше вопроса о разрешении (что там стоит — не видно)
       local far = build("iron-chest", { x = hp.x + 151.5, y = hp.y + 0.5 })
-      rawset(far, "last_user", { name = "Tartaluga" })
+      owners(far)
       local e = S.err(set{ { type = "evacuate", center = { x = hp.x + 151, y = hp.y }, radius = 10 } }, "too_far")
       S.eq(e.data, { distance = 151, max = 150 })
       S.ok(e.text:find("151", 1, true), e.text)
@@ -771,7 +783,7 @@ S.suite("reflex_evacuate", {
   { "кнопка «Охранять здесь»: охрана вокруг хозяина ближайшему телу, прочие рефлексы целы; слово хозяина", function()
       local W = world()
       local b = base()
-      rawset(b.drill, "last_user", { name = "Tartaluga" }) -- «спросить» по умолчанию: кнопка — это слово хозяина
+      owners(b.drill) -- «спросить» по умолчанию: кнопка — это слово хозяина
       S.owner_ok = nil
       S.okr(set{ { type = "flee" } })
       storage.owner_hold = { h1 = { kind = "stop", tick = game.tick, seq = 1 } }
@@ -861,7 +873,7 @@ S.suite("reflex_evacuate", {
       world()
       local b = base()
       rawset(b.chest, "get_inventory", function() return C.inventory{ size = 16, items = { ["iron-plate"] = 400 } } end)
-      rawset(b.drill, "last_user", { name = "Tartaluga" })
+      owners(b.drill)
       evac()
       settings.global["partner-perm-deconstruct-owner"] = { value = "deny" } -- хозяин передумал после включения
       local biter = enemy({ x = 60, y = 0 })
@@ -889,7 +901,7 @@ S.suite("reflex_evacuate", {
       S.eq(storage.reflexes.h1, {})
   end },
 
-  { "стройку хозяин запретил после включения — возврат ничего не ставит, всё в left", function()
+  { "стройку хозяин запретил после включения — возврат ждёт разрешения и говорит об этом, потом ставит", function()
       world()
       base()
       evac()
@@ -897,11 +909,68 @@ S.suite("reflex_evacuate", {
       wait_for("evacuated", 1, 4000)
       settings.global["partner-perm-build"] = { value = "deny" }
       biter.destroy()
+      local w = wait_for("evacuate_waiting", 1, 6000)
+      S.eq(w.loud, true)
+      S.eq(w.data.reason, "build_denied")
+      S.eq(w.data.held, 5)
+      S.eq(w.data.said, true)
+      S.eq(w.data.items["electric-mining-drill"], 1)
+      S.ok(game.printed[#game.printed]:find("стройка запрещена", 1, true), game.printed[#game.printed])
+      S.ok(not game.printed[#game.printed]:find("[", 1, true), "без квадратных скобок")
+      S.eq(events("evacuate_restored")[1], nil, "не бросает разобранное в карманах")
+      S.eq(storage.evacuate.h1.phase, "away")
+      -- повтор — не раньше чем через 5 минут, и не больше трёх повторов
+      F.run(600)
+      S.eq(#events("evacuate_waiting"), 1)
+      settings.global["partner-perm-build"] = { value = "auto" }
       local r = wait_for("evacuate_restored", 1, 6000)
-      S.eq(r.data.reason, "owner_forbids")
-      S.eq(r.data.placed, {})
-      S.eq(r.data.left["electric-mining-drill"], 1)
-      S.eq(at("electric-mining-drill", { x = 12.5, y = 0.5 }), nil)
+      S.eq(r.data.placed["electric-mining-drill"], 1)
+      S.eq(r.data.reason, nil)
+  end },
+
+  { "стройка запрещена, а возврат ждёт: агент может убрать охрану — разобранное остаётся в карманах громко", function()
+      world()
+      base()
+      evac()
+      local biter = enemy({ x = 60, y = 0 })
+      wait_for("evacuated", 1, 4000)
+      settings.global["partner-perm-build"] = { value = "deny" }
+      biter.destroy()
+      wait_for("evacuate_waiting", 1, 6000)
+      S.okr(set{})
+      local d = wait_for("evacuate_restored", 1, 5)
+      S.eq(d.data.reason, "dropped")
+      S.eq(d.data.left["electric-mining-drill"], 1)
+  end },
+
+  { "напоминание об ожидании: раз в 5 минут, не больше трёх повторов", function()
+      world()
+      base()
+      evac()
+      local Ev = require("scripts.reflexes.evacuate")
+      local every = Ev.WAIT_EVERY
+      Ev.WAIT_EVERY = 600 -- в игре 5 минут; здесь короче, суть та же
+      storage.owner_hold = { h1 = { kind = "stop", tick = game.tick, seq = 1 } }
+      local biter = enemy({ x = 60, y = 0 })
+      wait_for("evacuated", 1, 4000)
+      biter.destroy()
+      local w = wait_for("evacuate_waiting", 1, 6000)
+      S.eq(w.data.reason, "owner_hold")
+      S.ok(game.printed[#game.printed]:find("продолжай", 1, true), game.printed[#game.printed])
+      F.run(590)
+      S.eq(#events("evacuate_waiting"), 1, "не раньше срока")
+      F.run(600 * 5)
+      Ev.WAIT_EVERY = every
+      S.eq(#events("evacuate_waiting"), 4, "первый раз и три повтора")
+      S.eq(storage.evacuate.h1.phase, "away")
+      local sum = require("scripts.reflexes.evacuate").summary("h1")
+      S.eq(sum.waiting, "owner_hold")
+      S.eq(sum.held, 5)
+      S.eq(sum.phase, "away")
+      S.eq(sum.owner, false)
+      storage.owner_hold = {}
+      wait_for("evacuate_restored", 1, 6000)
+      S.eq(require("scripts.reflexes.evacuate").summary("h1").held, 0)
   end },
 
   { "«стоп» хозяина посреди возврата: возврат ждёт и продолжается с того, что осталось", function()

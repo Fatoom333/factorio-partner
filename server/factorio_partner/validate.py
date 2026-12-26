@@ -1063,16 +1063,17 @@ def no_owner_ok(field: str, v: Any, depth: int = 0) -> None:
             no_owner_ok(f"{field}[{i}]", x, depth + 1)
 
 
-def leave_ids(approved: Any, order: Any) -> tuple[str, str] | None:
-    """``approved`` + ``order`` of a call: both or neither. -> (q<N>, o<N>) or None."""
+def leave_ids(approved: Any, order: Any) -> tuple[str, str | None] | None:
+    """``approved`` (+ ``order``) of a call -> (q<N>, o<N> or None) or None. ``order`` names the
+    owner's order the question was about; a question about a task or with no order (one agent,
+    AUTO) goes without it. ``order`` alone is refused."""
     if approved is None and order is None:
         return None
-    if approved is None or order is None:
-        raise bad("approved" if approved is None else "order",
-                  "approved (q<N>, the answered question) goes with order (o<N>, the owner's order)")
+    if approved is None:
+        raise bad("approved", "order goes with approved (q<N>, the question the owner answered «да»)")
     if not isinstance(approved, str) or not QUESTION_ID_RE.match(approved):
         raise bad("approved", "must be the id of a question the owner answered (q<N>)")
-    if not isinstance(order, str) or not ORDER_ID_RE.match(order):
+    if order is not None and (not isinstance(order, str) or not ORDER_ID_RE.match(order)):
         raise bad("order", "must be an order id from partner_inbox (o<N>)")
     return approved, order
 
@@ -1134,6 +1135,10 @@ def panel_event(data: Any) -> dict | None:
             out["n"], _ = rescale_n("n", data.get("n"))
         except PartnerError:
             return None
+        alive = data.get("alive")
+        # how many bodies are alive now (the mod counts them): «Применить» with as many is no change
+        if isinstance(alive, int) and not isinstance(alive, bool) and 0 <= alive <= 64:
+            out["alive"] = alive
     elif act in ("thoughts", "auto", "combat"):
         if not isinstance(data.get("on"), bool):
             return None

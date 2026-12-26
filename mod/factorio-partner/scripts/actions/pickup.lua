@@ -1,15 +1,17 @@
 -- Действие `pickup`. Контракт: docs/ACTIONS.md, PROTOCOL.md §6.
 --
--- args: corpse:true (свой последний труп) │ target (труп: `{name:"character-corpse", pos}`) │
--- area (предметы на земле). Ровно одно.
+-- args: corpse:true (свой последний труп) │ target (свой труп: `{name:"character-corpse", pos}`) │
+-- area (предметы на земле). Ровно одно. Берётся только труп этого же тела (тик смерти и место из
+-- записи рефлекса смерти); труп хозяина и других помощников — bad_args «это не мой труп».
 -- * corpse:true — последний труп этого помощника по записи рефлекса смерти
 --   (scripts/reflexes/death.lua last_corpse): у места трупа, тик смерти совпадает с
---   character_corpse_tick_of_death. Чужие трупы (хозяина, других помощников) так не берутся —
---   только явной целью. Нет записи или трупа на месте — not_found с detail.pos;
+--   character_corpse_tick_of_death. Нет записи или трупа на месте — not_found с detail.pos;
 -- * труп — цель в форме {name, pos} (у трупа в игре нет unit_number; pos — `corpse` из события
---   `died` или `helper_list`): ближайший труп в 3 клетках от pos. Подходит на reach_distance и
---   забирает всё (normal) из инвентаря трупа; предметы с
---   данными — целым стаком (transfer_stack). После трупа слот брони пуст, а в карманах броня —
+--   `died` или `helper_list`): ближайший труп в 3 клетках от pos, но только свой (см. выше).
+--   Подходит на reach_distance и забирает всё из инвентаря трупа с качеством (ключ detail.picked —
+--   "имя" или "имя@качество"); предметы с данными — целым стаком (transfer_stack). Труп считается
+--   забранным (death.corpse_taken, complete=true), только когда он пуст; частично — complete=false.
+--   После трупа слот брони пуст, а в карманах броня —
 --   мод надевает лучшую (scripts/lib/armor.lua auto_wear): detail.equipped и detail.armor;
 -- * area — предметы на земле (`item-entity`, своя сила или neutral, только normal) в области
 --   (сторона ≤ 128); живое (PROTOCOL §6.7): берутся только видимые предметы (видимый чанк или
@@ -34,35 +36,35 @@ M.MAX_ITEMS = 500
 M.CORPSE_RADIUS = 3   -- труп ищем вокруг pos: место смерти в событии округлено, тело могло упасть рядом
 
 local CORPSE = "character-corpse"   -- тип прототипа (у трупов из модов имя другое, тип тот же)
+local NOT_MINE = "это не мой труп"
 
 --- Труп по форме цели {name, pos} (ACTIONS.md «pickup»): ближайший к pos труп в радиусе
 --- CORPSE_RADIUS, своей силы или neutral, в открытом чанке; непустой — раньше пустого (на одном
 --- месте может лежать несколько трупов). Ищем по типу прототипа: имя по умолчанию
 --- ("character-corpse") значит «любой труп персонажа» — у тела из мода имя трупа другое; имя
---- сравнивается, только когда задано своё. → LuaEntity │ nil.
+--- сравнивается, только когда задано своё. → свой труп (LuaEntity │ nil), любой труп (для отказа
+--- «это не мой труп»).
 local function corpse_near(ctx, t)
   local h = ctx.entity
   local p = util.xy(t.pos)
   local found = h.surface.find_entities_filtered{ type = CORPSE, position = p, radius = M.CORPSE_RADIUS }
-  local best, bd, bfull
+  local own, od, ofull
+  local any
   for _, e in ipairs(found) do
     if e.valid and (t.name == CORPSE or e.name == t.name) and inv.allowed_force(h, e)
         and inv.charted(h, e.position) then
-      local src = inv.main_inventory(e)
-      local full = src ~= nil and src.valid and not src.is_empty()
-      local d = util.dist(util.xy(e.position), p)
-      if best == nil or (full and not bfull) or (full == bfull and d < bd) then
-        best, bd, bfull = e, d, full
+      any = any or e
+      if death.is_own_corpse(ctx.helper_id, e) then
+        local src = inv.main_inventory(e)
+        local full = src ~= nil and src.valid and not src.is_empty()
+        local d = util.dist(util.xy(e.position), p)
+        if own == nil or (full and not ofull) or (full == ofull and d < od) then
+          own, od, ofull = e, d, full
+        end
       end
     end
   end
-  return best
-end
-
-local function tick_of_death(e)
-  local ok, t = pcall(function() return e.character_corpse_tick_of_death end)
-  if ok then return t end
-  return nil
+  return own, any
 end
 
 --- Свой последний труп (pickup{corpse:true}) → LuaEntity │ nil, result-ошибка.
@@ -88,9 +90,8 @@ local function own_corpse(ctx)
   local best, bd
   for _, e in ipairs(found) do
     if e.valid and inv.allowed_force(h, e) then
-      local t = tick_of_death(e)
-      -- тик смерти известен — только этот труп; не знает его игра — ближайший к месту записи
-      if t == nil or t == rec.tick then
+      -- только труп с тиком смерти из записи: без тика труп не отличить от хозяйского
+      if death.is_own_corpse(ctx.helper_id, e) then
         local d = util.dist(util.xy(e.position), p)
         if best == nil or d < bd then best, bd = e, d end
       end
@@ -126,9 +127,12 @@ function M.start(task, ctx)
         return inv.failed("bad_args", "args.target: only a character corpse can be picked up " ..
           "({name: \"character-corpse\", pos})")
       end
-      local c = corpse_near(ctx, t)
+      local c, any = corpse_near(ctx, t)
+      if c == nil and any ~= nil then return inv.failed("bad_args", NOT_MINE) end
       if c == nil then c = inv.resolve_target(ctx, t) end   -- нет рядом — общий отказ not_found
+      if not death.is_own_corpse(ctx.helper_id, c) then return inv.failed("bad_args", NOT_MINE) end
       task.corpse = c
+      task.own = true
       return nil
     end
     local e = inv.resolve_target(ctx, t)
@@ -136,7 +140,9 @@ function M.start(task, ctx)
       return inv.failed("bad_args", "args.target: only a character corpse can be picked up " ..
         "({name: \"character-corpse\", pos})")
     end
+    if not death.is_own_corpse(ctx.helper_id, e) then return inv.failed("bad_args", NOT_MINE) end
     task.corpse = e
+    task.own = true
     return nil
   end
   local see = inv.viewer(ctx)
@@ -192,12 +198,16 @@ local function tick_corpse(task, ctx)
   if r ~= true then return r end
   local src = inv.main_inventory(t)
   local main = h.get_main_inventory()
-  local left = {}
-  for name, n in pairs(inv.counts(src)) do
-    local moved = inv.move(src, { inv = main }, name, n, h)
-    inv.add(task.picked, name, moved)
-    inv.add(left, name, n - moved)
+  local record = death.own_record(task.helper or ctx.helper_id, t)
+  local moved_any = false
+  for key, n in pairs(inv.counts_q(src)) do
+    local name, q = inv.split_qkey(key)
+    local moved = inv.move(src, { inv = main }, name, n, h, q)
+    if moved > 0 then moved_any = true end
+    inv.add(task.picked, key, moved)
   end
+  -- что осталось в трупе (с качеством): труп забран, только когда он пуст
+  local left = inv.counts_q(src)
   local detail = { picked = task.picked }
   -- слот брони пуст (после смерти), а броня теперь в карманах — надеть лучшую с её модулями
   local worn = armor.auto_wear(h)
@@ -205,11 +215,14 @@ local function tick_corpse(task, ctx)
     detail.equipped = worn.equipped
     detail.armor = worn.armor
   end
-  if next(left) ~= nil then
+  local complete = next(left) == nil
+  if task.own and (moved_any or complete) then
+    death.corpse_taken(task.helper or ctx.helper_id, { complete = complete }, record)
+  end
+  if not complete then
     detail.left = left
     return inv.full_result(task, ctx, detail)
   end
-  if task.own then death.corpse_taken(task.helper or ctx.helper_id) end
   return inv.done(detail)
 end
 
@@ -273,6 +286,13 @@ end
 
 function M.stop(task, ctx)
   inv.stop_approach(task, ctx)
+end
+
+--- Продолжить после отступления: подобранное уже в карманах, труп или предметы на земле ищутся
+--- заново с теми же аргументами (остаток лежит там, где лежал).
+function M.resume_args(task)
+  if type(task.args) ~= "table" then return false end
+  return util.copy(task.args)
 end
 
 return M

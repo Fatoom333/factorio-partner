@@ -1,14 +1,17 @@
 """Standing rules of the owner and the helper's memo, kept per save (docs/MCP.md).
 
-The owner asked (15.10) for rules that outlive one shift: «всё, что считаем мусором — X, Y, Z — носи в
+The owner asked for rules that outlive one shift: «всё, что считаем мусором — X, Y, Z — носи в
 бак вот тут». They live as plain files in the project folder the helper is started from (the owner's
 choice), one folder per save:
 
-    <FP_NOTES_DIR or <repo>/save-notes>/<save>/rules.md   — the owner's standing rules (orders)
-    <FP_NOTES_DIR or <repo>/save-notes>/<save>/memo.md    — what the helper remembers about the base
+    <notes>/<save>/rules.md   — the owner's standing rules (orders)
+    <notes>/<save>/memo.md    — what the helper remembers about the base
 
-``<save>`` is ``FP_SAVE_NAME``, else the forge profile of the save, else ``default``. The folder is in
-``.gitignore``: the repository is public and the notes are the owner's own. The owner can edit the
+``<notes>`` is ``FP_NOTES_DIR``, else ``<repo>/save-notes`` when that folder already exists (notes
+kept there before), else ``FP_HOME/save-notes``. ``<save>`` is ``FP_SAVE_NAME``, else the forge
+profile of the save, else ``default`` — one name for every save without a profile: partner_brief
+warns about it (``save_unnamed``). The repository folder is in ``.gitignore``: the repository is
+public and the notes are the owner's own. The owner can edit the
 files by hand; the format is a numbered markdown list, one entry per line.
 Only the helper writes here, through ``partner_notes``. A rule changes only with the seq of the
 owner's own chat message, checked by the server (core.op_notes), and the owner's words are kept next to
@@ -35,16 +38,31 @@ TITLES = {"rules": "Правила хозяина для помощника", "m
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+DEFAULT_SAVE = "default"
+_home: Path | None = None       # FP_HOME of the server (set_home)
+
+
+def set_home(home: Path | None) -> None:
+    """FP_HOME of the running server: the notes go to ``FP_HOME/save-notes`` when no older folder is."""
+    global _home
+    _home = Path(home) if home is not None else None
+
+
 def root() -> Path:
     env = os.environ.get("FP_NOTES_DIR")
-    return Path(env).expanduser() if env else REPO_ROOT / "save-notes"
+    if env:
+        return Path(env).expanduser()
+    old = REPO_ROOT / "save-notes"
+    if _home is None or old.is_dir():
+        return old
+    return _home / "save-notes"
 
 
 def save_name(config, profile: str | None = None) -> str:
     for cand in (os.environ.get("FP_SAVE_NAME"), getattr(config, "forge_profile", None), profile):
         if isinstance(cand, str) and NAME_RE.match(cand):
             return cand
-    return "default"
+    return DEFAULT_SAVE
 
 
 def _path(save: str, kind: str) -> Path:
@@ -84,6 +102,8 @@ def _clean(text) -> str:
 
 
 SAID_RE = re.compile(r"^(.*?) — хозяин: «([^«»]*)»$")
+# a map place the chat keeps (every other rich-text tag it drops)
+GPS_TAG_RE = re.compile(r"\[gps=-?\d{1,8}(?:\.\d{1,4})?,-?\d{1,8}(?:\.\d{1,4})?(?:,[A-Za-z0-9_-]{1,64})?\]")
 
 
 def _item(i: int, line: str, kind: str) -> dict:
@@ -106,9 +126,15 @@ def _unquote(t: str) -> str:
 
 
 def clean_rule(text) -> str:
+    """A rule as it is read back to the owner in chat: the chat drops anything in [ ] but a [gps]
+    place, so a rule may not hold them — he must see every word he says «да» to."""
     t = _unquote(_clean(text))
     if len(t) > MAX_RULE:
         raise PartnerError("limit", f"text: a rule is at most {MAX_RULE} characters")
+    rest = GPS_TAG_RE.sub("", t)
+    if "[" in rest or "]" in rest:
+        raise PartnerError("bad_args", "text: no [ or ] in a rule — the chat drops them and the owner "
+                                       "would not see what he confirms; write it in words")
     return t
 
 

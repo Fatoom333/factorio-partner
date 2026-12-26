@@ -101,7 +101,7 @@ S.suite("owner_words", {
       S.eq(ps.data.auto_reply, true)
       S.eq(ps.data.word, { kind = "stop", helpers = { "h1" } })
       local os = last_of("owner_stop")
-      S.eq(os.data, { kind = "stop", seq = ps.seq, helpers = { "h1" } })
+      S.eq(os.data, { kind = "stop", seq = ps.seq, helpers = { "h1" }, by = "chat", named = false })
       S.eq({ os.loud, os.helper }, { true, nil })
       local failed = 0
       for _, e in ipairs(B.events()) do
@@ -117,7 +117,6 @@ S.suite("owner_words", {
       S.chat(1, "Стоп!")
       S.err(S.req("act", { ["do"] = "wait", args = { seconds = 1 } }, "h1"), "owner_hold")
       S.eq(require("scripts.core.err").CODES.owner_hold, true)
-      S.eq(words().held("h1"), true)
       S.eq(require("scripts.core.jobs").held("h1").kind, "stop")
       S.okr(S.req("say", { text = "жду" }, "h1"))
       S.okr(S.req("cancel", { all = true }, "h1"))
@@ -126,7 +125,7 @@ S.suite("owner_words", {
       S.chat(1, "продолжай")
       S.eq(storage.owner_hold.h1, nil)
       local lines = say_lines()
-      S.eq(lines[#lines], "Claude: Продолжаю.")
+      S.eq(lines[#lines], "Claude: Стоп снят. Жду задания.")
       S.eq(last_of("owner_resume").data.helpers, { "h1" })
       S.okr(S.req("act", { ["do"] = "wait", args = { seconds = 1 } }, "h1"))
       -- «продолжай» без hold — просто сообщение агенту
@@ -162,8 +161,8 @@ S.suite("owner_words", {
       S.eq({ storage.owner_hold.h1.seq, storage.owner_hold.h2.seq }, { stop, stop })
       S.chat(1, "что делаешь?")
       local status = last_of("player_said").seq
-      S.eq(last_of("player_said").data.auto_reply, true)
-      S.err(S.req("owner_hold", { release = true, seq = status }, "h1"), "bad_args") -- ответил мод
+      S.eq(last_of("player_said").data.word.kind, "status")
+      S.err(S.req("owner_hold", { release = true, seq = status }, "h1"), "bad_args") -- слово мода, не поручение
       S.chat(1, "строй печи")
       local order = last_of("player_said").seq
       S.err(S.req("owner_hold", { release = true, seq = order }), "bad_args") -- без helper
@@ -237,7 +236,7 @@ S.suite("owner_words", {
       W.COME_DISTANCE = keep
       S.eq(require("scripts.core.jobs").queue_len("h1"), 0)
       local lines = say_lines()
-      S.eq(lines[#lines], "Claude: Не могу подойти (bad_args). Стою.")
+      S.eq(lines[#lines], "Claude: Не могу подойти: не получилось. Стою.")
       local os = last_of("owner_stop").data
       S.eq({ os.kind, os.follow_failed }, { "come", { "h1" } })
       S.eq(storage.owner_hold.h1.kind, "come")

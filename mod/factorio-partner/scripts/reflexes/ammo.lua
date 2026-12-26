@@ -19,7 +19,9 @@
 --   (req "reflex:ammo") за линию (не чаще раза в RETREAT_EVERY), шумное reflex_fired{detail:{retreat}}.
 -- * Задачи агента важнее: есть задачи — дальние ждут (кладёт только в досягаемости).
 -- * Какие патроны: item, если задан, иначе любые предметы типа ammo из инвентаря, которые турель
---   принимает (`can_insert` движка — категория патронов из игры, без имён в коде).
+--   принимает (`can_insert` движка — категория патронов из игры, без имён в коде); сильные первыми
+--   (урон из прототипа патронов). Патронов, которые подходят своему стволу, тело оставляет себе
+--   KEEP_SELF штук каждого вида.
 -- * Патронов нет: громкое ammo_low{item?, turret} не чаще раза в LOW_REPEAT; задан item и chests —
 --   при свободной очереди задача `collect{items:{item: fill × 2}}` со складов в 64 клетках (не чаще
 --   раза в COLLECT_BACKOFF).
@@ -61,6 +63,7 @@ M.NOSPOT_BACKOFF = 5 * 60 -- точки нет — следующий поиск
 M.BUCKET = 1            -- клеток: равное удаление от врага при сравнении точек
 M.REACH_SPARE = 1.5     -- запас к reach_distance тела: турели в досягаемости точки с этим запасом
 M.HIT_RECENT = 2 * 60   -- тело били не дальше этого — к дальним турелям не идём
+M.KEEP_SELF = 20        -- патронов каждого вида, подходящего своему стволу, тело оставляет себе
 
 local function idle(id)
   if jobs.active(id) ~= nil then return false end
@@ -74,26 +77,85 @@ local function turret_count(t)
   return ti.get_item_count()
 end
 
---- Имена патронов в инвентаре (по алфавиту): item или все предметы типа ammo.
-local function ammo_names(main, item)
-  local out = {}
-  if main == nil then return out end
+-- Сила патронов по имени (кэш на загрузку): сумма урона в действии патронов (get_ammo_type().action).
+local power_cache = {}
+
+local function damage_sum(t, depth)
+  if type(t) ~= "table" or depth > 12 then return 0 end
+  local n = 0
+  if t.type == "damage" and type(t.damage) == "table" and type(t.damage.amount) == "number" then
+    n = n + t.damage.amount
+  end
+  for _, v in pairs(t) do
+    if type(v) == "table" then n = n + damage_sum(v, depth + 1) end
+  end
+  return n
+end
+
+--- Урон патронов name (0 — не прочесть; у ракет и снарядов урон лежит в самом снаряде, их сила — 0).
+function M.ammo_power(name)
+  local c = power_cache[name]
+  if c ~= nil then return c end
+  local p = prototypes.item[name]
+  local n = 0
+  if p ~= nil then
+    local ok, at = pcall(function() return p.get_ammo_type() end)
+    if ok and type(at) == "table" then n = damage_sum(at.action, 0) end
+  end
+  power_cache[name] = n
+  return n
+end
+
+--- Сколько патронов name тело держит себе: по KEEP_SELF, если их принимает слот патронов его
+--- оружия (свой ствол такой категории есть). Остальное уходит в турели.
+local function keep_self(entity, name)
+  local ok, can = pcall(function()
+    local guns = entity.get_inventory(defines.inventory.character_guns)
+    local ammo = entity.get_inventory(defines.inventory.character_ammo)
+    if guns == nil or ammo == nil or guns.is_empty() then return false end
+    return ammo.can_insert{ name = name, count = 1 }
+  end)
+  if ok and can == true then return M.KEEP_SELF end
+  return 0
+end
+
+--- Патроны в инвентаре для турелей: item или все предметы типа ammo — сильные первыми (урон из
+--- прототипа, при равном — по имени), за вычетом запаса тела себе. → names, spare = {name = n}.
+local function ammo_names(main, item, entity)
+  local out, spare = {}, {}
+  if main == nil then return out, spare end
+  local function add(name, n)
+    local free = n - (entity ~= nil and keep_self(entity, name) or 0)
+    if free > 0 then
+      out[#out + 1] = name
+      spare[name] = free
+    end
+  end
   if item ~= nil then
-    if inv.count(main, item) > 0 then out[1] = item end
-    return out
+    add(item, inv.count(main, item))
+    return out, spare
   end
   for name, n in pairs(inv.counts(main)) do
     local p = prototypes.item[name]
-    if n > 0 and p ~= nil and p.type == "ammo" then out[#out + 1] = name end
+    if n > 0 and p ~= nil and p.type == "ammo" then add(name, n) end
   end
-  table.sort(out)
-  return out
+  table.sort(out, function(a, b)
+    local pa, pb = M.ammo_power(a), M.ammo_power(b)
+    if pa ~= pb then return pa > pb end
+    return a < b
+  end)
+  return out, spare
+end
+
+--- Сколько патронов name можно отдать турелям сейчас (без запаса тела себе).
+local function free_count(main, names, name)
+  return math.max(0, inv.count(main, name) - (names.keep[name] or 0))
 end
 
 --- Первые патроны из names, которые турель примет и которые ещё есть в инвентаре, или nil.
 local function pick_ammo(t, names, main)
   for _, a in ipairs(names) do
-    if inv.count(main, a) > 0 then
+    if free_count(main, names, a) > 0 then
       local ok, can = pcall(function() return t.can_insert{ name = a, count = 1 } end)
       if ok and can then return a end
     end
@@ -135,7 +197,7 @@ local function fill_in_reach(entity, main, names, list, fill)
   for i, it in ipairs(reach_list) do
     local name = pick_ammo(it.t, names, main)
     if name ~= nil then
-      local have = inv.count(main, name)
+      local have = free_count(main, names, name)
       local need = fill - it.n
       -- патронов на всех не хватит — поровну оставшимся (самые пустые первыми)
       local share = math.max(1, math.floor(have / (#reach_list - i + 1)))
@@ -301,7 +363,13 @@ function M.check(id, entity, params, tick)
     return a.pos.y < b.pos.y
   end)
   local main = entity.get_main_inventory()
-  local names = ammo_names(main, params.item)
+  local list_names, spare = ammo_names(main, params.item, entity)
+  -- names — список имён (сильные первыми) с запасом тела себе: keep[name] = сколько не отдавать
+  local names = { keep = {} }
+  for i, n in ipairs(list_names) do
+    names[i] = n
+    names.keep[n] = inv.count(main, n) - spare[n]
+  end
 
   if list[1] ~= nil then
     local done = fill_in_reach(entity, main, names, list, fill)
@@ -350,7 +418,7 @@ function M.check(id, entity, params, tick)
           local name = pick_ammo(t.t, names, main)
           act(id, entity, tick, { ["do"] = "insert", args = {
             target = { name = t.t.name, pos = util.pos(t.t.position) },
-            items = { [name] = math.min(fill - t.n, inv.count(main, name)) },
+            items = { [name] = math.min(fill - t.n, free_count(main, names, name)) },
           } })
           return
         end

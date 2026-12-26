@@ -169,6 +169,7 @@ function M.init()
   add_handler(map, ev.on_entity_died, registry.on_entity_died, CHAR, "registry.on_entity_died")
   add_handler(map, ev.on_post_entity_died, registry.on_post_entity_died, CHAR, "registry.on_post_entity_died")
   add_handler(map, ev.on_object_destroyed, registry.on_object_destroyed, nil, "registry.on_object_destroyed")
+  add_handler(map, ev.on_object_destroyed, perms.on_object_destroyed, nil, "perms.on_object_destroyed")
 
   for id, list in pairs(map) do
     local filter = merged_filter(list)

@@ -37,7 +37,21 @@ F.vis = { calls = 0, result = true }
 F.target = { calls = 0 }
 
 package.preload["scripts.core.vis"] = function()
-  return {
+  local M
+  M = {
+    -- доля области: середины её частей в каждом чанке, как у настоящего vis.share
+    share = function(id, surface, area)
+      local lt, rb, total, seen = area.left_top, area.right_bottom, 0, 0
+      for cx = math.floor(lt.x / 32), math.floor((rb.x - 1e-6) / 32) do
+        for cy = math.floor(lt.y / 32), math.floor((rb.y - 1e-6) / 32) do
+          local pos = { x = (math.max(cx * 32, lt.x) + math.min(cx * 32 + 32, rb.x)) / 2,
+            y = (math.max(cy * 32, lt.y) + math.min(cy * 32 + 32, rb.y)) / 2 }
+          total = total + 1
+          if M.visible(id, surface, pos) then seen = seen + 1 end
+        end
+      end
+      return seen / total
+    end,
     visible = function(helper_id, surface, pos)
       F.vis.calls = F.vis.calls + 1
       F.vis.last = { helper = helper_id, surface = surface and surface.name, pos = S.norm_pos(pos) }
@@ -45,6 +59,7 @@ package.preload["scripts.core.vis"] = function()
       return F.vis.result
     end,
   }
+  return M
 end
 
 package.preload["scripts.core.target"] = function()

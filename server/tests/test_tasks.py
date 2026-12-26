@@ -459,10 +459,19 @@ async def test_duty_lets_a_near_package_go(core, fake, body):
     assert len(body.acts) == 1
 
 
-async def test_duty_without_area_and_a_plain_task_hold_nothing(core, fake, body):
+async def test_duty_without_area_holds_no_far_package(core, fake, body):
     await give(core, duty=True)
+    await core.op_ledger("h1", SKEY, "put", package(anchor=(500, 500), to=(600, 0)))
+    await core.packages.step()
+    assert len(body.acts) == 1
+
+
+async def test_an_open_plain_task_holds_the_packages_until_reported(core, fake, body):
     await give(core, text="принеси броню", area={"center": {"x": 0, "y": 0}, "radius": 5})
     await core.op_ledger("h1", SKEY, "put", package(anchor=(500, 500), to=(600, 0)))
+    await core.packages.step()
+    assert body.acts == []              # the pilot works on the task between its turns
+    await core.op_inbox("h1", KEY, report={"id": "t1", "status": "done", "text": "броня на мне"})
     await core.packages.step()
     assert len(body.acts) == 1
 
@@ -483,12 +492,15 @@ def test_duty_blocking_reads_approach_targets():
     near = {"anchor": {"x": 0, "y": 0}, "steps": [{"do": "approach", "args": {"to": "player"}}]}
     far = {"anchor": {"x": 0, "y": 0},
            "steps": [{"do": "approach", "args": {"target": {"name": "chest", "pos": {"x": 30, "y": 0}}}}]}
-    assert L.duty_blocking(data, "h1", near) is None
+    # a step to the owner leaves the duty: he may be anywhere
+    assert L.duty_blocking(data, "h1", near)["id"] == "t1"
     assert L.duty_blocking(data, "h1", far)["id"] == "t1"
     assert L.duty_blocking(data, "h2", far) is None
-    # a step other than walk / approach does not count
-    mine = {"anchor": {"x": 0, "y": 0}, "steps": [{"do": "place", "args": {"pos": {"x": 99, "y": 0}}}]}
-    assert L.duty_blocking(data, "h1", mine) is None
+    # every step with a place counts, not only walk / approach
+    build = {"anchor": {"x": 0, "y": 0}, "steps": [{"do": "place", "args": {"pos": {"x": 99, "y": 0}}}]}
+    assert L.duty_blocking(data, "h1", build)["id"] == "t1"
+    here = {"anchor": {"x": 0, "y": 0}, "steps": [{"do": "place", "args": {"pos": {"x": 5, "y": 0}}}]}
+    assert L.duty_blocking(data, "h1", here) is None
 
 
 # ---------------------------------------------------------------- the MCP tool and the CLI

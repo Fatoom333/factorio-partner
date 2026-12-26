@@ -57,7 +57,9 @@ PASS_ENV = ("FP_HOME", "FP_RCON_HOST", "FP_RCON_PORT", "FP_RCON_PASSWORD_FILE",
             "FP_FORGE", "FP_FORGE_PROFILE", "FACTORIO_FORGE_HOME",
             # сторож лимита плана (budget.py) и место правил, памяти и пакетов сейва (savenotes.py)
             "FP_BUDGET_FILE", "FP_BUDGET_WARN", "FP_BUDGET_STOP", "FP_BUDGET_WEEK_STOP",
-            "FP_BUDGET_MAX_AGE", "FP_NOTES_DIR", "FP_SAVE_NAME")
+            "FP_BUDGET_MAX_AGE", "FP_NOTES_DIR", "FP_SAVE_NAME",
+            # каким телам запущены пилоты (core.pilot_alive)
+            "FP_HELPERS")
 STYLE_SOURCE = Path(__file__).resolve().parent / "style.md"
 KNOWLEDGE_DIR = Path(__file__).resolve().parent / "knowledge"
 # справка стратегу: приходит в первом сообщении запуска (партнёр-стратег файлов не читает)
@@ -376,18 +378,20 @@ def strategist_knowledge(directory: Path = KNOWLEDGE_DIR) -> str:
     return "\n\n".join(parts)
 
 
-def display_name(hid: str) -> str:
+def display_name(hid: str, name: str | None = None) -> str:
     """Имя помощника в игре (настройка мода partner-helper-name, по умолчанию Claude): у h1 — само
     имя, у остальных «<имя> <id>» — как подпись над телом (scripts/core/nameplate.lua). Имя чистится
     так же, как в моде и на сервере (factorio_partner/address.py ``clean_name``): без ``[`` и ``]``,
-    без пробелов по краям, не длиннее 24 байт UTF-8 (разрезанная буква отбрасывается)."""
-    base = re.sub(r"[\[\]]", "", os.environ.get("FP_HELPER_NAME") or "").strip()
+    без пробелов по краям, не длиннее 24 байт UTF-8 (разрезанная буква отбрасывается). ``name`` — имя,
+    которое назвал мод; нет его — ``FP_HELPER_NAME``."""
+    base = re.sub(r"[\[\]]", "", name or os.environ.get("FP_HELPER_NAME") or "").strip()
     base = base.encode("utf-8")[:24].decode("utf-8", "ignore") or "Claude"
     return base if hid == "h1" else f"{base} {hid}"
 
 
 def role_message(role: str, hid: str, key: str, body: str, player: str | None, total: int,
-                 module_errors: int, knowledge: str = "", helpers: list[str] | None = None) -> str:
+                 module_errors: int, knowledge: str = "", helpers: list[str] | None = None,
+                 name: str | None = None) -> str:
     """Первое сообщение агенту роли. Ключ — ключ именно этой роли. ``helpers`` — все тела сервера:
     голос и стратег одни на всех (их ключ годится для любого id из списка)."""
     if role not in ROLE_AGENTS:
@@ -402,7 +406,7 @@ def role_message(role: str, hid: str, key: str, body: str, player: str | None, t
         f"module_errors: {module_errors}",
     ]
     if helpers and role in SHARED_ROLES:
-        lines.append("helpers: " + ", ".join(f"{h} «{display_name(h)}»" for h in helpers))
+        lines.append("helpers: " + ", ".join(f"{h} «{display_name(h, name)}»" for h in helpers))
         lines.append("Ты один на всех этих помощников: ключ годится для любого id из helpers, "
                      "helper в вызове — тело, о котором речь (по умолчанию первое).")
     lines.append({
@@ -452,6 +456,22 @@ async def _admin(call) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+async def _keep_occupied(core, limit: int, say: Callable[[str], None]) -> None:
+    """Просят меньше помощников, чем занятых мест: предел ниже занятых мод не ставит. Лишние тела
+    остаются стоять в игре, предел — наименьший, который мод принимает; роли запускаются только для
+    запрошенных."""
+    for m in range(limit + 1, HELPERS_MAX + 1):
+        try:
+            await _admin(core.admin_limit(m))
+        except ModError as e:
+            if e.code != "limit" or m == HELPERS_MAX:
+                raise
+            continue
+        say(f"в игре занято мест помощников: {m}; запускаю {limit}, остальные тела стоят на месте")
+        return
+    raise ModError("limit", "")
+
+
 async def prepare_mod(core, ids: list[str], body: str, players: list[str],
                       say: Callable[[str], None], limit: int | None = None) -> dict:
     """``admin_hello`` → ``admin_limit`` → тело каждому помощнику (``admin_spawn`` │ ``admin_attach``).
@@ -471,13 +491,18 @@ async def prepare_mod(core, ids: list[str], body: str, players: list[str],
         raise LaunchError("в сейве нет хозяина (настройка мода partner-owner) — зайди в игру и повтори")
 
     try:
-        await _admin(core.admin_limit(limit))
+        try:
+            await _admin(core.admin_limit(limit))
+        except ModError as e:
+            if e.code != "limit":
+                raise
+            await _keep_occupied(core, limit, say)
     except ModError as e:
         if e.code == "unknown_op" and limit == 1:
             say("мод не знает helper_limit (старая версия мода) — для одного помощника это не мешает")
         elif e.code == "limit":
-            raise LaunchError("в игре сейчас больше занятых мест помощников, чем ты просишь: "
-                              "сначала убери лишних или запусти с большим --helpers") from None
+            raise LaunchError("в игре сейчас больше занятых мест помощников, чем может быть: "
+                              "сначала убери лишних") from None
         else:
             raise LaunchError(f"мод отказал в helper_limit: {e}") from None
 
@@ -529,7 +554,8 @@ def parse_strategist_model(value: Any) -> str:
 
 
 async def read_settings(core) -> dict:
-    """Раздел ``agents`` операции мода ``settings`` (число помощников и модели ролей из настроек мода).
+    """Раздел ``agents`` операции мода ``settings`` (число помощников и модели ролей из настроек мода) и
+    ``helper_name`` — имя помощника.
 
     Читает служебная функция ядра ``admin_settings`` — тот же путь в мод, что у остальных ``admin_*``.
     Нет функции, мод не ответил или ответ не тот — пусто: запуск идёт на значениях по умолчанию."""
@@ -541,7 +567,10 @@ async def read_settings(core) -> dict:
     except Exception:  # noqa: BLE001 — настройки необязательны: мод недоступен — берём умолчания
         return {}
     agents = data.get("agents")
-    return agents if isinstance(agents, dict) else {}
+    out = dict(agents) if isinstance(agents, dict) else {}
+    if isinstance(data.get("helper_name"), str):
+        out["helper_name"] = data["helper_name"]
+    return out
 
 
 def settings_defaults(agents: dict) -> dict:
@@ -557,27 +586,29 @@ def settings_defaults(agents: dict) -> dict:
     strategist = str(agents.get("strategist_model") or "").strip().lower()
     if strategist in STRATEGIST_MODELS:
         out["strategist_model"] = strategist
+    if isinstance(agents.get("helper_name"), str) and agents["helper_name"].strip():
+        out["helper_name"] = agents["helper_name"]
     return out
 
 
 def role_agent(role: str, hid: str, key: str, mcp_files: dict[str, Path], body: str,
                player: str | None, total: int, module_errors: int, pilot_model: str,
                knowledge: str = "", helpers: list[str] | None = None,
-               strategist_model: str = "sonnet") -> dict:
+               strategist_model: str = "sonnet", name: str | None = None) -> dict:
     """Один агент роли: {agent, model, mcp_config, prompt}. В prompt — ключ этой роли."""
     agent, model = ROLE_AGENTS[role]
     model = pilot_model if role == "pilot" else strategist_model if role == "strategist" else model
     return {"agent": agent, "model": model,
             "mcp_config": str(mcp_files[role]),
             "prompt": role_message(role, hid, key, body, player, total, module_errors,
-                                   knowledge if role == "strategist" else "", helpers)}
+                                   knowledge if role == "strategist" else "", helpers, name)}
 
 
 async def launch(cfg, n: int, body: str, players: list[str], *, core,
                  env: dict[str, str], python: str, say: Callable[[str], None],
                  ids: list[str] | None = None, roles: bool = False,
                  pilot_model: str = "sonnet", strategist_model: str = "sonnet",
-                 client: str = "claude") -> dict:
+                 client: str = "claude", helper_name: str | None = None) -> dict:
     """``n`` — сколько помощников разрешил игрок (``helper_limit``); тела — ``ids`` (по умолчанию h1…hN).
     ``roles`` — режим трёх ролей (ключи всех ролей, агенты ``partner-voice``/``-pilot``/``-strategist``)."""
     if client not in CLIENTS:
@@ -595,7 +626,7 @@ async def launch(cfg, n: int, body: str, players: list[str], *, core,
     out_dir = cfg.home / "launch"
     mcp_path = out_dir / "mcp.json"
     session_path = out_dir / "session.json"
-    config = mcp_config(env, python)
+    config = mcp_config(dict(env, FP_HELPERS=",".join(ids)), python)
     _write_private(mcp_path, json.dumps(config, ensure_ascii=False, indent=1) + "\n")
     session = {
         "body": body,
@@ -618,7 +649,8 @@ async def launch(cfg, n: int, body: str, players: list[str], *, core,
         # голос и стратег — по одному на всех помощников; helper в их сообщении — первое тело
         for role in SHARED_ROLES:
             session[role] = role_agent(role, ids[0], role_keys[role], mcp_files, body, None, n,
-                                       mod["module_errors"], pilot_model, knowledge, ids, strategist_model)
+                                       mod["module_errors"], pilot_model, knowledge, ids, strategist_model,
+                                       helper_name)
             summary.append({"helper": SHARED, "role": role,
                             **{k: v for k, v in session[role].items() if k != "prompt"}})
         # ключ диспетчера — главному чату, который запускает роли: только partner_relay, ни одной
@@ -634,7 +666,7 @@ async def launch(cfg, n: int, body: str, players: list[str], *, core,
             summary.append({"helper": h["id"], "role": "pilot",
                             **{k: v for k, v in h["roles"]["pilot"].items() if k != "prompt"}})
     _write_private(session_path, json.dumps(session, ensure_ascii=False, indent=1) + "\n")
-    result = {"helpers": ids, "body": body, "module_errors": mod["module_errors"],
+    result = {"helpers": ids, "owner": mod["owner"], "body": body, "module_errors": mod["module_errors"],
               "mcp_config": mcp_path, "session": session_path,
               "agents": summary, "client": client}
     if client != "claude":
@@ -697,11 +729,10 @@ def main(argv: list[str] | None = None) -> int:
         async def run() -> dict:
             core = Core(cfg)
             try:
-                # флаги важнее настроек мода: в мод за настройками ходим, только если чего-то не задано
+                # флаги важнее настроек мода; имя помощника знает только мод
                 ids = parse_ids(ns.helper)
                 want_helpers = ns.helpers is None and not ids
-                need = want_helpers or ns.pilot_model is None or ns.strategist_model is None
-                from_mod = settings_defaults(await read_settings(core)) if need else {}
+                from_mod = settings_defaults(await read_settings(core))
                 if want_helpers and "helpers" in from_mod:
                     ns.helpers = str(from_mod["helpers"])
                 n, body, players = ask_missing(ns, input if sys.stdin.isatty() else None)
@@ -711,7 +742,8 @@ def main(argv: list[str] | None = None) -> int:
                 return await launch(cfg, n, body, players, core=core, env=dict(os.environ),
                                     python=sys.executable, say=say, ids=ids,
                                     roles=ns.roles, pilot_model=pilot_model,
-                                    strategist_model=strategist_model, client=ns.client)
+                                    strategist_model=strategist_model, client=ns.client,
+                                    helper_name=from_mod.get("helper_name"))
             finally:
                 await core.close()
 
@@ -723,6 +755,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Запуск не удался: {e}", file=sys.stderr)
         return 2
 
+    say(f"Хозяин в этом сейве — {result['owner']}: приказы только от этого игрока (настройка мода partner-owner).")
     say(f"Готово: помощников {len(result['helpers'])} ({', '.join(result['helpers'])}), тело — {result['body']}.")
     if result["module_errors"]:
         say(f"Внимание: в моде были ошибки модулей ({result['module_errors']}) — агент скажет об этом в игре.")

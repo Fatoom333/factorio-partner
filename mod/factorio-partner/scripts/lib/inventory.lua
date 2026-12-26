@@ -227,9 +227,10 @@ end
 
 --- Переложить один стак st (LuaItemStack, normal) целиком в пустую ячейку dst_inv.
 --- → сколько переложено (0 — нет пустой ячейки). Части стака не бывает (см. шапку).
-function M.transfer_stack(st, dst_inv)
+--- any_quality — стак другого качества тоже (подбор своего трупа: вещи не теряют качество).
+function M.transfer_stack(st, dst_inv, any_quality)
   if dst_inv == nil or not dst_inv.valid or not st.valid_for_read then return 0 end
-  if not M.is_normal(st.quality) then return 0 end
+  if not any_quality and not M.is_normal(st.quality) then return 0 end
   local before = st.count
   local slot = dst_inv.find_empty_stack(st.name)
   if slot == nil then return 0 end
@@ -238,19 +239,21 @@ function M.transfer_stack(st, dst_inv)
   return before - after
 end
 
---- Предметы с данными: целыми стаками из src (LuaInventory) в dst_inv, не больше count.
+--- Предметы с данными: целыми стаками из src (LuaInventory) в dst_inv, не больше count; quality —
+--- какого качества стаки (по умолчанию normal).
 --- → переложено, split (был стак больше остатка заявки — не взят).
-function M.move_stacks(src, dst_inv, name, count)
+function M.move_stacks(src, dst_inv, name, count, quality)
   local moved, split = 0, false
   if src == nil or dst_inv == nil then return 0, false end
+  local q = quality or M.NORMAL
   for i = 1, #src do
     if moved >= count then break end
     local st = src[i]
-    if st.valid_for_read and st.name == name and M.is_normal(st.quality) then
+    if st.valid_for_read and st.name == name and M.quality_name(st.quality) == q then
       if st.count > count - moved then
         split = true
       else
-        local n = M.transfer_stack(st, dst_inv)
+        local n = M.transfer_stack(st, dst_inv, true)
         -- в приёмнике нет пустой ячейки — дальше смысла нет
         if n == 0 and dst_inv.find_empty_stack(name) == nil then break end
         moved = moved + n
@@ -264,15 +267,14 @@ end
 --- dst = {inv = LuaInventory} | {entity = LuaEntity} (insert сущности сам выберет слот:
 --- топливо, патроны, сундук). h — тело помощника (куда высыпать невозвращённый остаток).
 --- Предметы с данными — только в настоящий главный инвентарь (data_inventory), целыми стаками.
---- quality — только для своих вызовов мода (возврат построек рефлексом evacuate), простые предметы.
+--- quality — только для своих вызовов мода (возврат построек рефлексом evacuate, подбор своего трупа).
 --- → сколько реально оказалось в приёмнике, split (см. move_stacks).
 function M.move(src, dst, name, count, h, quality)
   if count == nil or count <= 0 or src == nil or not src.valid then return 0, false end
   local q = quality or M.NORMAL
   if M.has_data(name) then
-    if q ~= M.NORMAL then return 0, false end
     local dst_inv = dst.inv or M.data_inventory(dst.entity)
-    return M.move_stacks(src, dst_inv, name, count)
+    return M.move_stacks(src, dst_inv, name, count, q)
   end
   local removed = src.remove{ name = name, count = count, quality = q }
   if removed <= 0 then return 0, false end

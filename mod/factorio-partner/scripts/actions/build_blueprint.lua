@@ -83,9 +83,10 @@ end
 --- Разрешения хозяина (scripts/core/perms.lua): какие ключи задевают эти аргументы.
 --- Трату (perm-spend) по аргументам не узнать — чертёж ещё в blob: её проверяет start по тому,
 --- что ставится на самом деле (по задаче: perm_gate и owner_ok), до первого призрака.
+--- partial (ставить то, что встаёт, без остального) — как superforced: только с согласия хозяина.
 function M.perms(a, ctx)
   if a.dry_run then return {} end
-  if a.force == "superforced" then return { "perm-build", "perm-superforced" } end
+  if a.force == "superforced" or a.partial then return { "perm-build", "perm-superforced" } end
   return { "perm-build" }
 end
 M.schema = {
@@ -154,7 +155,7 @@ local function try_fit(ctx, src, anchor, o, mode, env)
     end
   end
   local area = area_of(plan, tplan, M.PAD)
-  if not B.area_charted(h, area) or reserve.area_holder(ctx.helper_id, area) ~= nil then return false, used end
+  if not B.area_charted(h, area) or B.area_holder(ctx, area) ~= nil then return false, used end
   used = used + size * M.FIT_FULL
   for _, t in ipairs(tplan) do t.have, t.skip, t.liquid = nil, nil, nil end
   local pre = precheck(h, plan, tplan, mode, env)

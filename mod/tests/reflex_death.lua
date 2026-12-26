@@ -36,7 +36,8 @@ S.suite("reflex_death", {
       S.eq(died[1].loud, true)
       S.eq(died[1].helper, "h1")
       S.eq(died[1].tick, 15)
-      S.eq(died[1].data, { pos = { x = 20.3, y = -7 }, corpse = { x = 20.3, y = -7 } })
+      S.eq(died[1].data, { pos = { x = 20.3, y = -7 }, corpse = { x = 20.3, y = -7 }, surface = "nauvis",
+        respawn_s = 10, said = true })
       S.eq(B.result(job).data.code, "no_helper")
       S.eq(storage.helpers.h1.state, "dead")
       S.eq(state().state, "dead")
@@ -65,7 +66,8 @@ S.suite("reflex_death", {
       S.eq(ev[1].loud, true)
       S.eq(ev[1].helper, "h1")
       S.eq(ev[1].tick, 620)
-      S.eq(ev[1].data, { pos = { x = -50.5, y = 12.5 } })
+      S.eq(ev[1].data, { pos = { x = -50.5, y = 12.5 }, corpse = { pos = { x = 20, y = 0 }, surface = "nauvis" },
+        said = true })
       local rec = storage.helpers.h1
       S.eq(rec.state, "alive")
       local body = rec.entity
@@ -210,7 +212,7 @@ S.suite("reflex_death", {
       B.tick(5)
       local died = B.events("died")
       S.eq(#died, 1)
-      S.eq(died[1].data, { pos = { x = 2, y = 0 } })
+      S.eq(died[1].data, { pos = { x = 2, y = 0 }, surface = "nauvis", respawn_s = 10, said = true })
       B.tick(10)
       S.eq(#B.events("died"), 1)
   end },

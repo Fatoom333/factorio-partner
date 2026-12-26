@@ -324,6 +324,26 @@ def test_mod_refusals_stop_the_launch(tmp_path, errors, n, body, match):
     assert not (tmp_path / "home" / "launch" / "session.json").exists()
 
 
+def test_fewer_helpers_than_bodies_in_the_game(tmp_path):
+    class Occupied(FakeBridge):
+        async def request(self, op, args=None, helper=None, channel="cmd", **kw):
+            if op == "helper_limit" and args["max"] < 3:
+                self.calls.append((op, dict(args), helper))
+                return {"v": 1, "ok": False, "error": {"code": "limit", "text": "occupied"}}
+            return await super().request(op, args, helper, channel, **kw)
+
+    result, bridge, _, said = run_launch(tmp_path, n=1, bridge=Occupied())
+    assert [a["max"] for op, a, _ in bridge.calls if op == "helper_limit"] == [1, 2, 3]
+    assert result["helpers"] == ["h1"] and any("занято мест помощников: 3" in s for s in said)
+
+
+def test_helper_name_comes_from_the_mod(monkeypatch):
+    monkeypatch.setenv("FP_HELPER_NAME", "Env")
+    assert launch.display_name("h2", "Боб") == "Боб h2" and launch.display_name("h1") == "Env"
+    text = launch.role_message("voice", "h1", "k", "character", None, 2, 0, helpers=["h1", "h2"], name="Боб")
+    assert "h2 «Боб h2»" in text
+
+
 def test_old_mod_without_helper_limit_is_ok_for_one_helper(tmp_path):
     _, bridge, _, said = run_launch(tmp_path, bridge=FakeBridge(errors={"helper_limit": "unknown_op"}))
     assert "helper_spawn" in bridge.ops and any("helper_limit" in s for s in said)
@@ -396,15 +416,15 @@ def test_settings_give_helpers_and_models_when_flags_are_missing(tmp_path, monke
     assert session["strategist"]["model"] == "opus" and session["helpers"][0]["roles"]["pilot"]["model"] == "haiku"
 
 
-def test_flags_win_over_settings_and_skip_the_read(tmp_path, monkeypatch):
+def test_flags_win_over_settings(tmp_path, monkeypatch):
     bridge = FakeBridge(agents={"helpers": 3, "pilot_model": "haiku", "strategist_model": "opus"})
     code, session = main_with_mod(
         tmp_path, monkeypatch, ["--helpers", "2", "--body", "character", "--roles", "--pilot-model", "sonnet",
                                 "--strategist-model", "sonnet"], bridge)
-    assert code == 0 and "settings" not in bridge.ops
+    assert code == 0
     assert len(session["helpers"]) == 2
     assert session["pilot_model"] == "sonnet" and session["strategist_model"] == "sonnet"
-    # один флаг задан, другой нет: читаем только недостающее, остальное остаётся за флагом
+    # один флаг задан, другой нет: из настроек — только недостающее
     code, session = main_with_mod(
         tmp_path / "b", monkeypatch, ["--helpers", "2", "--body", "character", "--roles", "--pilot-model", "sonnet"],
         FakeBridge(agents={"helpers": 4, "pilot_model": "haiku", "strategist_model": "opus"}))

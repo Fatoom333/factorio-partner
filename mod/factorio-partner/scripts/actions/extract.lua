@@ -3,6 +3,8 @@
 --
 -- args: target, items? (нет → всё), equip?:bool. Берёт предметы из главного инвентаря цели
 -- (сундук, багажник, выход машины) в инвентарь помощника, только в досягаемости (reach_distance).
+-- Труп — только свой (death.is_own_corpse): труп хозяина и других помощников — bad_args
+-- «это не мой труп»; взятое из своего трупа сообщается рефлексу смерти (death.corpse_taken).
 -- Цель по unit_number ищется и без точного pos: движок (get_entity_by_unit_number) находит не все
 -- постройки, поэтому номер ищется вокруг pos и в радиусе 128 вокруг помощника (core/target.lua,
 -- opts.near); сила своя или neutral, та же поверхность, открытый чанк — дальше помощник подходит сам.
@@ -18,10 +20,12 @@
 local err = require("scripts.core.err")
 local reserve = require("scripts.core.reserve")
 local target = require("scripts.core.target")
+local util = require("scripts.core.util")
 local inv = require("scripts.lib.inventory")
 
 local perms = require("scripts.core.perms")
 local lines = require("scripts.lib.lines")
+local death = require("scripts.reflexes.death")
 
 local M = {}
 M.name = "extract"
@@ -78,6 +82,9 @@ function M.start(task, ctx)
   local t = M.resolve(ctx, a.target)
   if t.type == "character" then
     return inv.failed("bad_args", "args.target: cannot take items from a character")
+  end
+  if t.type == "character-corpse" and not death.is_own_corpse(ctx.helper_id, t) then
+    return inv.failed("bad_args", "это не мой труп")
   end
   if inv.main_inventory(t) == nil then
     return inv.failed("no_items", "target has no inventory to take from")
@@ -151,7 +158,15 @@ function M.tick(task, ctx)
   local refused = perm_failed(task, t)
   if refused ~= nil then return refused end
   local src = inv.main_inventory(t)
+  local is_corpse = t.type == "character-corpse"
+  local record = is_corpse and death.own_record(task.helper or ctx.helper_id, t) or nil
   local extracted, missing, flags = M.take(task, ctx, src, task.args.items)
+  if is_corpse and next(extracted) ~= nil then
+    -- опустевший труп движок может убрать сразу: пропал — значит пуст
+    local rest = t.valid and inv.main_inventory(t) or nil
+    death.corpse_taken(task.helper or ctx.helper_id,
+      { complete = rest == nil or not rest.valid or rest.is_empty() }, record)
+  end
   local detail = { extracted = extracted }
   if next(missing) ~= nil then detail.missing = missing end
   if flags.full then
@@ -174,6 +189,13 @@ end
 
 function M.stop(task, ctx)
   inv.stop_approach(task, ctx)
+end
+
+--- Продолжить после отступления: перенос идёт за один тик в досягаемости, до него ничего не взято —
+--- те же аргументы (а что уже в карманах, со своего места не пропадёт).
+function M.resume_args(task)
+  if type(task.args) ~= "table" then return false end
+  return util.copy(task.args)
 end
 
 return M

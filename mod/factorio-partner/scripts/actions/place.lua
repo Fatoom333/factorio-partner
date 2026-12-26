@@ -7,6 +7,9 @@
 --       type? = "input" │ "output" (только подземная лента и погрузчик: вход или выход),
 --       quality? (только свои вызовы мода — возврат построек рефлексом evacuate; запрос по RCON с ним —
 --       bad_args): качество постройки, предмет этого качества — только из карманов тела, без auto_supply.
+--       owner_built?, last_user? (тоже только свои вызовы мода — возврат постройки хозяина рефлексом
+--       evacuate): постройка снова хозяйская — last_user = игрок с этим индексом (если он есть), в
+--       «свои» помощника (perms.mark_own) она не записывается. Без них поставленное — своё помощника.
 -- done.detail: {unit_number, name, pos}.
 -- Ход (честность §6.5): сам подходит на build_distance → LuaControl.can_place_entity
 -- (досягаемость + коллизии) → surface.create_entity{force, raise_built=true, quality="normal"}
@@ -21,6 +24,7 @@ local B = require("scripts.lib.build")
 local G = require("scripts.lib.getitems")
 
 local perms = require("scripts.core.perms")
+local reserve = require("scripts.core.reserve")
 local err = require("scripts.core.err")
 
 local M = {}
@@ -38,14 +42,33 @@ M.schema = {
   auto_supply = { type = "bool", default = false },
   type = { type = "enum", values = { "input", "output" } },
   quality = { type = "string", max = 50 },
+  owner_built = { type = "bool" },
+  last_user = { type = "int", min = 1, max = 65535 },
 }
 
---- quality — только свой вызов мода: в запросе по RCON (ctx.perm_gate) его нет (PROTOCOL §6.11).
+--- quality, owner_built, last_user — только свой вызов мода: в запросе по RCON (ctx.perm_gate) их нет
+--- (PROTOCOL §6.11; агент не выдаёт свою стройку за постройку хозяина).
 function M.check_args(a, ctx)
-  if a.quality ~= nil and ctx ~= nil and ctx.perm_gate == true then
-    err.raise("bad_args", "args.quality: unknown field")
+  if ctx ~= nil and ctx.perm_gate == true then
+    for _, k in ipairs({ "quality", "owner_built", "last_user" }) do
+      if a[k] ~= nil then err.raise("bad_args", "args." .. k .. ": unknown field") end
+    end
   end
   return a
+end
+
+--- Чья постройка: возврат хозяйской — снова его (last_user), иначе — своя помощника.
+local function mark_origin(e, a, helper)
+  if a.owner_built == true then
+    if a.last_user ~= nil then
+      pcall(function()
+        local pl = game.get_player(a.last_user)
+        if pl ~= nil and pl.valid ~= false then e.last_user = pl end
+      end)
+    end
+    return
+  end
+  perms.mark_own(e, helper)
 end
 
 -- постройки со входом и выходом (create_entity{type=...})
@@ -75,6 +98,12 @@ local function why_bad_recipe(h, proto, name)
 end
 M.why_bad_recipe = why_bad_recipe
 
+--- Сколько таких предметов в карманах можно поставить (без отложенного под охрану).
+local function have_of(task, ctx, item, q)
+  local n = inv.count(ctx.entity.get_main_inventory(), item, q)
+  return reserve.spendable(ctx.helper_id, reserve.item_key(item, q), n, task)
+end
+
 function M.start(task, ctx)
   local a, h = task.args, ctx.entity
   local ip = inv.item_proto(a.item)
@@ -96,6 +125,9 @@ function M.start(task, ctx)
     if task.perm_gate or not inv.known_quality(q) then return B.failed("bad_args", "args.quality: unknown quality") end
     if a.auto_supply then return B.failed("bad_args", "args.quality: only from the inventory, without auto_supply") end
   end
+  if task.perm_gate and (a.owner_built ~= nil or a.last_user ~= nil) then
+    return B.failed("bad_args", "args.owner_built: unknown field")
+  end
   task.quality = q
   -- сколько предметов стоит постройка (обычно 1)
   local need = 1
@@ -104,7 +136,7 @@ function M.start(task, ctx)
   end
   if not B.charted(h, a.pos) then return B.failed("not_charted", "pos is in an uncharted chunk") end
   B.check_free(ctx, B.footprint(ep, a.pos, a.direction))
-  if inv.count(h.get_main_inventory(), a.item, q) < need then
+  if have_of(task, ctx, a.item, q) < need then
     if not a.auto_supply then return B.failed("no_items", "no " .. a.item .. " in the inventory") end
     G.begin(task, ctx, { [a.item] = need }, {})
   end
@@ -136,7 +168,7 @@ function M.tick(task, ctx)
   end
   if not B.visible(ctx, a.pos) then return fail(task, ctx, "not_visible", "pos is not visible") end
   local q = task.quality or B.NORMAL
-  if inv.count(h.get_main_inventory(), a.item, q) < task.need then
+  if have_of(task, ctx, a.item, q) < task.need then
     stop(task, ctx)
     return B.failed("no_items", "no " .. a.item .. " in the inventory", G.with_supply(task))
   end
@@ -163,6 +195,7 @@ function M.tick(task, ctx)
     e.destroy{ raise_destroy = true }
     return fail(task, ctx, "no_items", "no " .. a.item .. " in the inventory")
   end
+  mark_origin(e, a, task.helper or ctx.helper_id)
   local detail = { unit_number = e.unit_number, name = e.name, pos = util.pos(e.position) }
   if a.recipe ~= nil then
     local ok = pcall(function() e.set_recipe(a.recipe, B.NORMAL) end)

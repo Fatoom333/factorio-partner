@@ -241,8 +241,10 @@ async def test_strategist_inbox_sees_every_body(core, fake):
     a = await core.op_order("h1", VKEY, owner_said(fake, "Claude2, принеси угля")["seq"], "уголь", "small")
     b = await core.op_order("h1", VKEY, owner_said(fake, "Claude3, построй печи")["seq"], "печи", "large")
     box = (await core.op_inbox("h1", SKEY))["orders"]
-    assert [(o["id"], o["helper"]) for o in box] == [(a["order"]["id"], "h2"), (b["order"]["id"], "h3")]
-    assert b["to"] == {"helper": "h3", "role": "strategist", "by": "name"}
+    # large work goes to the strategist's shared inbox even with a body named: the body is in helpers
+    assert [(o["id"], o["helper"]) for o in box] == [(a["order"]["id"], "h2"), (b["order"]["id"], None)]
+    assert b["to"] == {"helper": None, "role": "strategist", "by": "name", "helpers": ["h3"]}
+    assert b["order"]["helpers"] == ["h3"]
     assert (await core.op_inbox("h1", VKEY))["orders"] == box          # the voice reads the same
 
 
@@ -375,8 +377,18 @@ async def test_free_body_skips_a_held_body_and_one_the_game_lost(core, fake):
     fake.mod.handlers["owner_hold"] = lambda a, e: {"hold": {"h1": {"kind": "stop", "tick": 1, "seq": 1}}}
     r = await core.op_order("h1", VKEY, owner_said(fake, "принеси угля")["seq"], "уголь", "small")
     assert r["to"] == {"helper": "h3", "role": "pilot", "by": "least_busy"}
+    # every body held: the new order is the owner's «продолжай» for the least busy of them
     fake.mod.handlers["owner_hold"] = lambda a, e: {"hold": {"h1": {"kind": "stop"}, "h3": {"kind": "come"}}}
-    e = await refused(core.op_order("h1", VKEY, owner_said(fake, "и камня")["seq"], "камень", "small"))
+    r = await core.op_order("h1", VKEY, owner_said(fake, "и камня")["seq"], "камень", "small")
+    assert r["to"] == {"helper": "h1", "role": "pilot", "by": "held"}
+    # ... but never a body he stopped by name
+    fake.mod.handlers["owner_hold"] = lambda a, e: {"hold": {"h1": {"kind": "stop", "named": True},
+                                                             "h3": {"kind": "come"}}}
+    r = await core.op_order("h1", VKEY, owner_said(fake, "и дерева")["seq"], "дерево", "small")
+    assert r["to"]["helper"] == "h3"
+    fake.mod.handlers["owner_hold"] = lambda a, e: {"hold": {"h1": {"kind": "stop", "named": True},
+                                                             "h3": {"kind": "stop", "named": True}}}
+    e = await refused(core.op_order("h1", VKEY, owner_said(fake, "и меди")["seq"], "медь", "small"))
     assert e.code == "not_found"
 
 

@@ -6,8 +6,9 @@
 --            fuel?:string, science?=true, chests?=true }
 -- * Топливо: машина с горелкой, у которой в топливном слоте меньше min штук, получает топливо до
 --   fill. Какое топливо — решает игра: предмет с топливной категорией, которую горелка принимает,
---   и `can_insert` топливного инвентаря (из подходящих — с наименьшей теплотой; fuel, если задан,
---   — только он). Реакторы не заправляются: их топливо хозяин выбирает сам.
+--   и `can_insert` топливного инвентаря (сначала то, что уже горит в машине; иначе из топлива не
+--   слабее MIN_FUEL_VALUE — с наименьшей теплотой; слабое, вроде дерева, — только если уже в слоте;
+--   fuel, если задан, — только он). Реакторы не заправляются: их топливо хозяин выбирает сам.
 -- * Наука: есть текущее исследование — лаборатория, у которой науки одного из его пакетов меньше
 --   половины packs (и которая такой пакет принимает), получает недостающее до packs. Нет
 --   исследования — лаборатории не кормятся.
@@ -42,6 +43,7 @@ M.COOLDOWN = 10 * 60
 M.COLLECT_BACKOFF = 30 * 60
 M.COLLECT_RADIUS = 64
 M.MAX_RADIUS = 96
+M.MIN_FUEL_VALUE = 4000000  -- Дж: слабее (дерево) — только если уже горит в машине или задано fuel
 
 -- Эти типы не заправляются: топливо реактора хозяин выбирает сам.
 local SKIP = { reactor = true, ["fusion-reactor"] = true }
@@ -81,21 +83,47 @@ local function prune(st, tick)
   if next(cd) == nil then st.upkeep_cd = nil end
 end
 
+--- Топливо в слоте горелки сейчас: {name = true}.
+local function loaded(binv)
+  local out = {}
+  local ok, c = pcall(function() return inv.counts(binv) end)
+  if ok and type(c) == "table" then
+    for name, n in pairs(c) do
+      if n > 0 then out[name] = true end
+    end
+  end
+  return out
+end
+
 --- Топливо для горелки из counts ({name=count}): принимаемая горелкой категория, can_insert
---- топливного инвентаря, с наименьшей теплотой (при равной — по имени); only — единственный
+--- топливного инвентаря. Порядок: то, что уже горит в этой машине; иначе из топлива не слабее
+--- MIN_FUEL_VALUE — с наименьшей теплотой (при равной — по имени). Слабое топливо (дерево и т.п.,
+--- его берут на крафт) кладётся, только если оно уже в слоте или задано в only. only — единственный
 --- допустимый предмет. → name, count или nil.
 local function pick_fuel(counts, burner, binv, only)
   local cats = prop(burner, "fuel_categories")
-  local best, best_value
+  local inside = loaded(binv)
+  local best, best_value, best_in
   for name, n in pairs(counts) do
     if n > 0 and (only == nil or only == name) then
       local p = prototypes.item[name]
       local value = p ~= nil and prop(p, "fuel_value") or nil
       local cat = p ~= nil and prop(p, "fuel_category") or nil
-      if type(value) == "number" and value > 0 and cat ~= nil and (cats == nil or cats[cat]) then
+      local strong = type(value) == "number" and value >= M.MIN_FUEL_VALUE
+      local here = inside[name] == true
+      if type(value) == "number" and value > 0 and cat ~= nil and (cats == nil or cats[cat])
+          and (strong or here or only == name) then
         local ok, can = pcall(function() return binv.can_insert{ name = name, count = 1, quality = inv.NORMAL } end)
-        if ok and can and (best == nil or value < best_value or (value == best_value and name < best)) then
-          best, best_value = name, value
+        if ok and can then
+          local better
+          if best == nil then
+            better = true
+          elseif here ~= best_in then
+            better = here
+          else
+            better = value < best_value or (value == best_value and name < best)
+          end
+          if better then best, best_value, best_in = name, value, here end
         end
       end
     end

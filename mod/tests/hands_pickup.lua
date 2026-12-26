@@ -4,9 +4,19 @@ local C = require("stubs_c")
 
 local function pickup(args) return S.okr(C.act("pickup", args)).job end
 
+--- Труп помечается трупом этого помощника: тик смерти и запись рефлекса смерти (последняя запись — по
+--- последнему созданному трупу, как при последней смерти).
+local function own(e)
+  e.character_corpse_tick_of_death = 100
+  storage.reflex_state = storage.reflex_state or {}
+  storage.reflex_state.h1 = storage.reflex_state.h1 or {}
+  storage.reflex_state.h1.corpse = { pos = { x = e.position.x, y = e.position.y }, surface = S.nauvis.index, tick = 100 }
+end
+
 local function corpse(pos, items)
   local e = S.nauvis.create_entity{ name = "character-corpse", position = pos, force = "player" }
   e.inventories = { [defines.inventory.character_corpse] = C.inventory{ size = 20, items = items } }
+  own(e)
   return e
 end
 
@@ -109,6 +119,7 @@ S.suite("hands_pickup", {
       prototypes.entity["robo-corpse"] = { name = "robo-corpse", type = "character-corpse" }
       local c = S.nauvis.create_entity{ name = "robo-corpse", position = { x = 6.5, y = 0.5 }, force = "player" }
       c.inventories = { [defines.inventory.character_corpse] = C.inventory{ size = 20, items = { coal = 2 } } }
+      own(c)
       local d2, k2 = C.wait(pickup{ target = { name = "robo-corpse", pos = { x = 6.5, y = 0.5 } } })
       S.eq(k2, "job_done", S.dump(d2))
       S.eq(C.counts(W.main), { coal = 2 })
@@ -118,6 +129,7 @@ S.suite("hands_pickup", {
       local plain = corpse({ x = 110.5, y = 0.5 }, { coal = 1 })
       S.eq(C.wait(pickup{ target = { name = "robo-corpse", pos = { x = 110.5, y = 0.5 } } }).code, "not_found")
       S.eq(C.counts(plain.get_inventory(defines.inventory.character_corpse)), { coal = 1 })
+      own(c2)
       local d3, k3 = C.wait(pickup{ target = { name = "character-corpse", pos = { x = 90.5, y = 0.5 } } })
       S.eq(k3, "job_done", S.dump(d3))
       S.eq(C.counts(W.main), { coal = 2, stone = 3 })

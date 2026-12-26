@@ -134,9 +134,8 @@ async def test_brief_carries_rules_and_memo(core, started, fake, notes_dir):
 async def test_only_the_first_owner_message_after_the_question_confirms(core, started, fake, notes_dir):
     own = fake.mod.emit("player_said", {"player": "Owner", "owner": True, "text": "запомни"})
     await core.op_notes("h1", KEY, "rules", "add", "уголь не трогать", said_seq=own["seq"])
-    with pytest.raises(Exception) as e:      # пока правило ждёт ответа — агент в чат не пишет
-        await core.op_say("h1", KEY, "ответь «да», если продолжать копать")
-    assert "waits for the owner" in str(e.value)
+    # пока правило ждёт ответа, чат открыт: строка помощника — не вопрос, ответ всё равно первый
+    await core.op_say("h1", KEY, "копаю дальше")
     fake.mod.emit("player_said", {"player": "Owner", "owner": True, "text": "копай дальше"})
     yes = fake.mod.emit("player_said", {"player": "Owner", "owner": True, "text": "да"})
     with pytest.raises(Exception) as e:
@@ -158,13 +157,12 @@ async def test_rule_question_expires(core, started, fake, notes_dir):
     assert "no rule waits" in str(e.value)
 
 
-async def test_no_helper_chats_while_a_rule_waits(core, started, fake, notes_dir):
+async def test_a_rule_question_does_not_silence_the_chat(core, started, fake, notes_dir):
     import factorio_partner.core as core_mod
     own = fake.mod.emit("player_said", {"player": "Owner", "owner": True, "text": "запомни"})
     await core.op_notes("h1", KEY, "rules", "add", "уголь не трогать", said_seq=own["seq"])
     core.check_access = lambda helper, key: None      # второй помощник с тем же доступом
-    with pytest.raises(Exception) as e:
-        await core.op_say("h2", KEY, "ответь «да»")
-    assert "waits for the owner" in str(e.value)
+    await core.op_say("h2", KEY, "принёс уголь")       # срочное сообщение не глушится
+    assert core._rule_waits()                          # вопрос о правиле всё ещё ждёт
     assert core_mod.RULE_CONFIRM_MAX_AGE > 0
 

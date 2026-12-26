@@ -7,8 +7,8 @@
 -- ищутся в `player.gui.screen` по имени, в storage их нет.
 --
 -- В окне: строка на каждое тело (имя и что делает — owner_words.status_text); «Помощников: N» и
--- «Применить» (событие scale); «Все стоп» и «Продолжайте» (то же, что слово хозяина для всех тел:
--- owner_words) и события hold/resume; флажки «Мысли стратега» (thoughts), «AUTO» с полем цели
+-- «Применить» (событие scale); «Все стоп» и «Продолжайте» (прямой путь owner_words.panel_stop /
+-- panel_resume: настройки слов хозяина не нужны; событие и надпись — по реальному результату); флажки «Мысли стратега» (thoughts), «AUTO» с полем цели
 -- (auto), «Боевой режим» (combat: мод сам включает всем телам рефлексы shoot и ammo; запрет
 -- `deny` в настройках мода уважается — такой рефлекс не включается, окно пишет почему);
 -- «Охранять здесь» с полем радиуса (8..64, по умолчанию 50) и выбором тела (по умолчанию — ближайшее
@@ -84,8 +84,9 @@ local function alive_ids()
   return out
 end
 
+--- Событие окна (громкое); возвращает его seq.
 local function emit(data)
-  events.emit(nil, "owner_panel", data, { loud = true })
+  return events.emit(nil, "owner_panel", data, { loud = true })
 end
 
 -- ------------------------------------------------------------------ боевой режим
@@ -148,19 +149,6 @@ local function set_combat(on)
   return on and denied or {}, failed
 end
 
--- ------------------------------------------------------------------ слова хозяина всем телам
-
---- Слово хозяина «стоп» / «продолжай» для всех тел: тем же путём, что сообщение в чате
---- (owner_words.on_owner_chat), без дублирования логики hold. Возвращает true, если слово применено.
-local function apply_word(text)
-  local fn = owner_words.apply_word
-  if type(fn) == "function" then return fn(text) ~= nil end
-  local extra, after = owner_words.on_owner_chat({ text = text })
-  if after == nil then return false end
-  after(events.last_seq())
-  return extra ~= nil
-end
-
 -- ------------------------------------------------------------------ окно
 
 local function screen_of(p)
@@ -195,8 +183,14 @@ local function destroy_window(p)
   if w ~= nil then w.destroy() end
 end
 
+--- Строка тела: мод знает только свою задачу, hold, отступление и охрану; поручения и пакеты — у сервера,
+--- поэтому «свободен» окно не пишет никогда.
 local function helper_row_text(id)
-  if registry.alive(id) then return owner_words.status_text(id) end
+  if registry.alive(id) then
+    return owner_words.status_text(id) or "В игре задачи нет."
+  end
+  local hold = owner_words.hold_of(id)
+  if hold ~= nil then return "Не в игре (ждёт возрождения). Стою по твоему слову." end
   return "Не в игре (ждёт возрождения)."
 end
 
@@ -379,6 +373,8 @@ end
 --- Тело для охраны: выбранное в окне (живое, на поверхности хозяина) или ближайшее к хозяину
 --- (guarded — только из тех, у кого охрана есть). → id, тело │ nil.
 local function chosen_body(st, ch, guarded)
+  -- выбранное тело погибло или убрано: выбор сбрасывается, берётся ближайшее
+  if st.guard_who ~= nil and not registry.alive(st.guard_who) then st.guard_who = nil end
   if ch == nil then
     -- хозяина нет на карте (погиб, вид издалека): снять охрану можно — выбранному или первому с охраной
     if not guarded then return nil end
@@ -513,16 +509,29 @@ local function on_click(e)
     local lbl = find(w, M.WINDOW .. "_n")
     if lbl then lbl.caption = tostring(st.n) end
   elseif name == "apply" then
-    emit({ action = "scale", n = st.n })
-    set_note(w, "partner-panel.note-scale", st.n)
+    -- сколько тел живо сейчас: сервер не перезапускает помощников, если число уже совпадает
+    local alive = #alive_ids()
+    emit({ action = "scale", n = st.n, alive = alive })
+    if alive == st.n then
+      set_note(w, "partner-panel.note-scale-same", st.n)
+    else
+      set_note(w, "partner-panel.note-scale", st.n)
+    end
   elseif name == "hold" then
-    apply_word("стоп")
-    emit({ action = "hold" })
-    set_note(w, nil)
+    -- прямой путь к остановке: слова хозяина в настройках мода тут не нужны
+    if owner_words.stoppable() == 0 then
+      set_note(w, "partner-panel.note-hold-none")
+    else
+      owner_words.panel_stop(emit({ action = "hold" }))
+      set_note(w, nil)
+    end
   elseif name == "resume" then
-    apply_word("продолжай")
-    emit({ action = "resume" })
-    set_note(w, nil)
+    if owner_words.held_count() == 0 then
+      set_note(w, "partner-panel.note-resume-none")
+    else
+      owner_words.panel_resume(emit({ action = "resume" }))
+      set_note(w, nil)
+    end
   elseif name == "guard" then
     on_guard(p, w, st)
   elseif name == "unguard" then
@@ -553,9 +562,12 @@ local function on_checked(e)
   if name == "thoughts" then
     st.thoughts = on
     emit({ action = "thoughts", on = on })
+    if on then set_note(w, "partner-panel.note-requested", { "partner-panel.thoughts" }) else set_note(w, nil) end
   elseif name == "auto" then
     st.auto = on
     emit_auto(w, st)
+    -- принял ли сервер AUTO, мод не знает: отказ он напишет в чат
+    if on then set_note(w, "partner-panel.note-requested", { "partner-panel.auto" }) else set_note(w, nil) end
   elseif name == "combat" then
     local denied, failed = set_combat(on)
     local real = on and combat_is_on()
@@ -640,6 +652,7 @@ local function refresh(p, st)
     return
   end
   if not owner.is_owner(p) then return end
+  if st.guard_who ~= nil and not registry.alive(st.guard_who) then st.guard_who = nil end
   local rows = find(w, "rows")
   local ids = listed_ids()
   local who = find(w, M.WINDOW .. "_guard_who")
@@ -652,6 +665,9 @@ local function refresh(p, st)
     local lbl = find(w, "status_" .. id)
     if lbl then lbl.caption = helper_row_text(id) end
   end
+  -- галка боя показывает реальный набор рефлексов (его могли поменять агент или настройки)
+  local combat = find(w, M.WINDOW .. "_combat")
+  if combat ~= nil and combat.valid then combat.state = combat_is_on() end
 end
 
 M.on_nth = {

@@ -351,7 +351,7 @@ def test_rescale_without_numbers_still_ends_the_shifts_and_clamps_the_rest():
                                       "partner-strategist": ["СМЕНА: масштаб\nПричина: x"]})
     r = out["result"]["rescale"]
     assert r["n"] == 5 and len(r["tasks"]) == 5
-    assert r["tasks"][0] == {"text": "а" * 300}            # чужой to отброшен, текст обрезан
+    assert r["tasks"][0] == {"text": "а" * 200}            # чужой to отброшен, текст обрезан
     out = run(session(ids=("h1",)), {r: ["СМЕНА: масштаб\nПричина: x"] for r in
                                       ("partner-voice", "partner-pilot", "partner-strategist")})
     assert out["result"]["rescale"] == {"n": None, "tasks": []}

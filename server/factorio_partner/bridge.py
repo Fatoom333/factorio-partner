@@ -7,7 +7,10 @@
 * ``id`` = random per-process prefix + counter, so a restarted server never collides with ids
   still held in the mod's ``recent`` ring (that would return a stale answer).
 * Tick tracking: the tick has not grown for ≥ 3 s across responses -> ``paused``;
-  the tick went down -> the save was reloaded (callbacks get ``(tick, seq)``).
+  the tick went down -> the save was reloaded (callbacks get ``(tick, seq)``). Only a reply to a
+  request sent after the newest tick was seen can show a reload: the two channels answer out of
+  order, and a late reply to an older request (or the stored answer to a repeated id) carries an
+  older tick and seq — it changes neither.
 """
 from __future__ import annotations
 
@@ -67,6 +70,8 @@ class Bridge:
         self.paused = False
         self.reloads = 0
         self._reload_cbs: list[Callable[[int, int | None], None]] = []
+        self._seen = 0          # replies with a tick observed so far
+        self._tick_seen = 0     # the number of the reply that brought last_tick
 
     # ---- ids -------------------------------------------------------------
     def new_id(self) -> str:
@@ -74,6 +79,17 @@ class Bridge:
 
     def on_reload(self, cb: Callable[[int, int | None], None]) -> None:
         self._reload_cbs.append(cb)
+
+    def report_reload(self, tick: int, seq: int | None) -> None:
+        """A load of the save found another way (the newest tick a file of the save remembers is
+        later than the game's: the save was loaded while no server watched): as if the tick went down."""
+        self.reloads += 1
+        log.warning("the save was loaded while no server watched (tick %s)", tick)
+        for cb in list(self._reload_cbs):
+            try:
+                cb(tick, seq)
+            except Exception:  # noqa: BLE001
+                log.exception("reload callback failed")
 
     # ---- envelope ----------------------------------------------------------
     def build(self, op: str, args: dict | None, helper: str | None, req_id: str,
@@ -131,6 +147,7 @@ class Bridge:
         end = None if budget is None else time.monotonic() + max(budget, 0.0)
         last = "no attempt"
         tried = 0
+        issued = self._seen     # replies seen before this request went: a reply older than them is late
         for attempt in range(1, self.attempts + 1):
             t = timeout
             if end is not None:
@@ -157,21 +174,34 @@ class Bridge:
                         end is None or end - time.monotonic() >= MIN_ATTEMPT + self.retry_delay):
                     await asyncio.sleep(self.retry_delay)
                 continue
-            self._observe(resp)
+            self._observe(resp, issued)
             return resp
         raise PartnerError(TRANSPORT_TIMEOUT, f"mod unreachable after {tried} attempts ({last})")
 
     # ---- tick / seq ----------------------------------------------------------
-    def _observe(self, resp: dict) -> None:
+    def _observe(self, resp: dict, issued: int | None = None) -> None:
+        """``issued`` — the number of replies with a tick seen when the request went (None — now)."""
         tick = resp.get("tick")
         seq = resp.get("seq")
-        if isinstance(seq, int) and not isinstance(seq, bool):
-            self.last_seq = seq
-        else:
+        if not isinstance(seq, int) or isinstance(seq, bool):
             seq = None
         if not isinstance(tick, int) or isinstance(tick, bool):
+            if seq is not None:
+                self.last_seq = seq
             return
         now = self.clock()
+        late = issued is not None and issued < self._tick_seen
+        if late:
+            # a late reply to a request sent before the newest tick was seen: the other channel
+            # answered meanwhile. Its tick and seq say nothing new — older ones are no reload, and a
+            # newer tick may come from the timeline a load just left (taking it would make the next
+            # reply of the loaded save look like one more load); the next reply in order decides
+            log.debug("late reply: tick %s (newest %s)", tick, self.last_tick)
+            return
+        self._seen += 1
+        self._tick_seen = self._seen
+        if seq is not None:
+            self.last_seq = seq
         if self.last_tick is not None and tick < self.last_tick:
             self.reloads += 1
             log.warning("tick went back %s -> %s: game reloaded", self.last_tick, tick)

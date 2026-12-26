@@ -19,13 +19,13 @@
 -- перестановка) → стройка как build_ghosts → рецепт (призрак не донёс — set_recipe) и insert из
 -- карманов → память блока под tag (scripts/lib/layout.lua).
 -- Только режим forced: деревья и камни помечаются и разбираются самим помощником, постройки
--- хозяина и чужая сила не трогаются никогда. Отказ, отмена, застревание: свои пометки к сносу
+-- хозяина и чужая сила не трогаются никогда. Строятся только призраки, которые поставил сам блок
+-- (призраки хозяина в рамке блока — его план, их стройка не берёт). Отказ, отмена, застревание: свои пометки к сносу
 -- снимаются, без keep_ghosts свои непостроенные призраки убираются.
 local err = require("scripts.core.err")
 local util = require("scripts.core.util")
 local schema = require("scripts.core.schema")
 local blobs = require("scripts.core.blobs")
-local reserve = require("scripts.core.reserve")
 local inv = require("scripts.lib.inventory")
 local B = require("scripts.lib.build")
 local G = require("scripts.lib.getitems")
@@ -295,7 +295,7 @@ local function evaluate(ctx, plan, env)
       local f = B.footprint(it.proto, it.pos, it.dir)
       if not B.area_charted(h, f) then
         it.reason, it.why = "not_charted", nil
-      elseif reserve.area_holder(ctx.helper_id, f) ~= nil then
+      elseif B.area_holder(ctx, f) ~= nil then
         it.reason, it.why = "reserved", nil
       end
     end
@@ -314,7 +314,7 @@ local function try_site(ctx, a, cell, dir, env)
     if bad_cells then return false, used end
   end
   local area = BP.area_of(plan, {})
-  if not B.area_charted(h, area) or reserve.area_holder(ctx.helper_id, area) ~= nil then return false, used end
+  if not B.area_charted(h, area) or B.area_holder(ctx, area) ~= nil then return false, used end
   used = used + n * M.FIT_FULL
   local pre = BP.precheck(h, plan, {}, M.MODE, env)
   if pre.on_liquid > 0 then return false, used end
@@ -362,8 +362,9 @@ local function failed_of(plan, extra)
   return out
 end
 
---- need — предметы построек, которые встанут, их insert и подложка; missing — чего нет в карманах.
-local function need_of(h, plan, pre)
+--- need — предметы построек, которые встанут, их insert и подложка; missing — чего нет в карманах
+--- (отложенное под охрану не считается).
+local function need_of(ctx, plan, pre, task)
   local need = {}
   for _, it in ipairs(plan) do
     if it.reason == nil then
@@ -376,10 +377,9 @@ local function need_of(h, plan, pre)
     local item = BP.tile_item(name)
     if item ~= nil then need[item.name] = (need[item.name] or 0) + item.count * n end
   end
-  local main = h.get_main_inventory()
   local missing = {}
   for name, n in pairs(need) do
-    local lack = n - inv.count(main, name)
+    local lack = n - B.spendable(ctx, name, task)
     if lack > 0 then missing[name] = lack end
   end
   return need, missing
@@ -453,7 +453,7 @@ local function no_site(task, ctx, limited)
   local pre = evaluate(ctx, plan, env)
   task.plan, task.pre = plan, pre
   task.ports_w = M.ports_at(a.ports, cell, a.direction)
-  task.need, task.missing = need_of(ctx.entity, plan, pre)
+  task.need, task.missing = need_of(ctx, plan, pre, task)
   task.site_info = nil
   local d = detail_of(task, { reason = "site_not_found", site_checked = task.site.checked, site_limit = limited or nil })
   d.site = nil
@@ -463,8 +463,8 @@ local function no_site(task, ctx, limited)
   local area = BP.area_of(plan, {})
   if not B.area_charted(ctx.entity, area) then
     code, text = "not_charted", "block area is in uncharted chunks"
-  elseif reserve.area_holder(ctx.helper_id, area) ~= nil then
-    code, text = "reserved", "block area is reserved by helper " .. tostring(reserve.area_holder(ctx.helper_id, area))
+  elseif B.area_holder(ctx, area) ~= nil then
+    code, text = "reserved", "block area is reserved by helper " .. tostring(B.area_holder(ctx, area))
   end
   return B.failed(code, text, d)
 end
@@ -477,7 +477,7 @@ local function site_found(task, ctx, cell, dir, shift, plan, pre, area)
   task.site = nil
   task.plan, task.pre, task.area = plan, pre, area
   task.ports_w = M.ports_at(a.ports, cell, dir)
-  task.need, task.missing = need_of(h, plan, pre)
+  task.need, task.missing = need_of(ctx, plan, pre, task)
   if a.dry_run then
     task.placed = {}
     return B.done(detail_of(task))
@@ -617,7 +617,8 @@ function M.place(task, ctx)
     return B.failed("cannot_place", "no building of the block could be placed", detail_of(task))
   end
   if ghosts == 0 then return M.setup_start(task, ctx) end
-  return B.ghosts_start(task, ctx, task.area, task.args.mode)
+  -- строятся только свои призраки блока: призраки хозяина в той же рамке — его план
+  return B.ghosts_start(task, ctx, task.area, task.args.mode, task.own or {})
 end
 
 -- ------------------------------------------------------------------ настройка
@@ -703,7 +704,7 @@ local function setup_tick(task, ctx)
     for name, n in pairs(it.insert) do
       local moved = 0
       if r == true then
-        local have = math.min(n, inv.count(main, name))
+        local have = math.min(n, B.spendable(ctx, name, task))
         if have > 0 then moved = inv.move(main, { entity = e }, name, have, h) end
       end
       inv.add(inserted, name, moved)
@@ -788,7 +789,7 @@ tick_inner = function(task, ctx)
       if pre.code == "no_space" then return B.failed(pre.code, pre.text, d) end
       return B.failed("no_items", "could not get the items for the block", d)
     end
-    task.need, task.missing = need_of(ctx.entity, task.plan, task.pre)
+    task.need, task.missing = need_of(ctx, task.plan, task.pre, task)
     if next(task.missing) ~= nil then
       task.placed = {}
       return B.failed("no_items", "not enough items for the block", G.with_supply(task, detail_of(task)))

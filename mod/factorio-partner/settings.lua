@@ -101,6 +101,14 @@ data:extend({
   },
   {
     type = "string-setting",
+    name = "partner-perm-rotate-owner",
+    setting_type = "runtime-global",
+    default_value = "ask",
+    allowed_values = { "auto", "ask", "deny" },
+    order = "b-perm-06r",
+  },
+  {
+    type = "string-setting",
     name = "partner-perm-set-recipe",
     setting_type = "runtime-global",
     default_value = "ask",

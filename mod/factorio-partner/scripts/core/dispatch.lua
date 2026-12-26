@@ -21,12 +21,15 @@ M.MAX_RESPONSE = 200000
 
 -- Требование к `helper` (PROTOCOL §4): "h" — обязателен и жив; "h?" — необязателен, но если
 -- указан — должен быть жив; "spawn"/"remove" — обязателен, проверку делает сама операция;
+-- "listed" — обязателен, жив или мёртв (мёртвый — без тела: ctx.entity = nil), не убран; "listed?" —
+-- необязателен, но если указан — жив или мёртв (hold хозяина переживает смерть);
 -- false — не нужен (если указан, игнорируется).
 M.HELPER_REQ = {
   hello = false, helper_list = false, events = false, blob_put = false, helper_limit = false, settings = false,
   helper_spawn = "spawn", helper_remove = "remove",
   helper_attach = "spawn", -- операция тела-игрока (scripts/core/attach.lua): id обязателен, тело проверяет сама
-  act = "h", cancel = "h", jobs = "h", reflexes = "h", say = "h", vision = "h", state = "h", recipes = "h",
+  act = "h", cancel = "h", jobs = "h", reflexes = "h", say = "listed", vision = "h", state = "h", recipes = "h",
+  owner_hold = "listed?",
   map = "h?", resources = "h?", stock = "h?", ghosts = "h?", rates = "h?", find = "h?", access = "h?", status = "h?",
 }
 M.DEFAULT_MODULE_REQ = "h?"
@@ -108,7 +111,16 @@ local function execute(id, req)
   if need == nil then need = M.DEFAULT_MODULE_REQ end
   local ctx = { tick = game.tick, request_id = id, perm_gate = true, owner_ok = leave }
   local ok, res = pcall(function()
-    if need == "h" or need == "spawn" or need == "remove" then
+    if need == "listed" or (need == "listed?" and helper ~= nil) then
+      if helper == nil then err.raise("bad_request", "helper is required for " .. op) end
+      local rec = registry.get(helper)
+      if rec == nil or not (rec.state == "alive" or rec.state == "dead") then
+        err.raise("no_helper", "helper " .. tostring(helper) .. " is absent or removed")
+      end
+      ctx.helper_id = helper
+      local _, e = registry.alive(helper)
+      ctx.entity = e -- у мёртвого nil: говорит без тела, метки [gps] — без его поверхности
+    elseif need == "h" or need == "spawn" or need == "remove" then
       if helper == nil then err.raise("bad_request", "helper is required for " .. op) end
       ctx.helper_id = helper
       if need == "h" then

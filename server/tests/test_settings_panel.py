@@ -71,8 +71,8 @@ async def small_order(core, fake, text="принеси руды"):
     return (await core.op_order("h1", VKEY, ev["seq"], text, "small", to="h1"))["order"]
 
 
-async def pilot_asks(core, oid, text="можно взять из ленты у печей?", perm="take_lines"):
-    return (await core.op_ledger("h1", KEY, "ask", text=text, order=oid, perm=perm))["question"]
+async def pilot_asks(core, oid, text="можно взять из ленты у печей?", perm="take_lines", do="get_items"):
+    return (await core.op_ledger("h1", KEY, "ask", text=text, order=oid, perm=perm, do=do))["question"]
 
 
 async def owner_answers(core, fake, qid, text="да"):
@@ -80,9 +80,9 @@ async def owner_answers(core, fake, qid, text="да"):
     return (await core.op_order("h1", VKEY, ev["seq"], text, "small", answer_to=qid))["order"]
 
 
-async def leave(core, fake, answer="да", perm="take_lines"):
+async def leave(core, fake, answer="да", perm="take_lines", do="get_items"):
     o = await small_order(core, fake)
-    q = await pilot_asks(core, o["id"], perm=perm)
+    q = await pilot_asks(core, o["id"], perm=perm, do=do)
     await owner_answers(core, fake, q["id"], answer)
     return o, q
 
@@ -147,13 +147,18 @@ async def test_answered_leave_sends_owner_ok(core, fake, body):
 
 
 async def test_leave_works_for_a_plan_and_reflexes(core, fake, body):
-    o, q = await leave(core, fake, perm=["take-lines", "perm-shoot"])
+    o, q = await leave(core, fake, perm=["take-lines", "perm-shoot"], do="plan")
     steps = [{"do": "get_items", "args": TAKE_LINES}, {"do": "walk", "args": {"to": "player"}}]
     await core.op_act("h1", KEY, "plan", {"steps": steps}, approved=q["id"], order=o["id"])
     assert last(fake, "act")["owner_ok"] == ["take_lines", "shoot"]
-    await core.op_reflex("h1", KEY, [{"type": "shoot"}], approved=q["id"], order=o["id"])
+    # the «да» was for a plan: a reflex needs its own question
+    e = await refused(core.op_reflex("h1", KEY, [{"type": "shoot"}], approved=q["id"], order=o["id"]))
+    assert e.code == "bad_args" and "дано на plan" in e.text
+    q2 = await pilot_asks(core, o["id"], text="стрелять по кусакам?", perm="shoot", do="reflexes")
+    await owner_answers(core, fake, q2["id"])
+    await core.op_reflex("h1", KEY, [{"type": "shoot"}], approved=q2["id"], order=o["id"])
     assert last(fake, "reflexes")["args"] == {"set": [{"type": "shoot"}]}
-    assert last(fake, "reflexes")["owner_ok"] == ["take_lines", "shoot"]
+    assert last(fake, "reflexes")["owner_ok"] == ["shoot"]
     await core.op_reflex("h1", KEY, [{"type": "shoot"}])
     assert "owner_ok" not in last(fake, "reflexes")
 
@@ -188,7 +193,7 @@ async def test_leave_for_another_order_is_refused(core, fake, body):
     o, q = await leave(core, fake)
     other = await small_order(core, fake, "принеси угля")
     e = await refused(core.op_act("h1", KEY, "get_items", TAKE_LINES, approved=q["id"], order=other["id"]))
-    assert e.code == "bad_args" and f"не про поручение {other['id']}" in e.text
+    assert e.code == "bad_args" and f"про поручение {o['id']}, не про {other['id']}" in e.text
 
 
 async def test_unanswered_question_is_no_leave(core, fake, body):
@@ -252,7 +257,10 @@ async def test_leave_names_its_permissions_and_the_voice_hears_them(core, fake, 
     o = await small_order(core, fake)
     q = await pilot_asks(core, o["id"], perm=["take_lines", "take_lines"])
     assert q["perm"] == ["take_lines"]
-    assert q["text"].endswith("(разрешение: " + S.label("take_lines") + ")")
+    # the owner reads first what he allows, to whom, for what and how long; the pilot's words last
+    assert q["text"] == ("Разрешить Claude: " + S.label("take_lines") + " — принести предметы? "
+                         + L.leave_terms_text("call") + ". можно взять из ленты у печей?")
+    assert q["bind"] == {"helper": "h1", "do": "get_items", "target": None} and q["use"] == "call"
     w = await core.op_wait("h1", VKEY, timeout=0)
     ev = [e for e in w["events"] if e["kind"] == "strategist_question"][-1]
     assert ev["data"]["perm"] == ["take_lines"] and S.label("take_lines") in ev["data"]["text"]
@@ -314,7 +322,8 @@ async def test_approved_package_runs_with_owner_ok(core, fake, body):
     await core.op_brief("h1", VKEY)
     ev = owner_said(fake, "принеси 60 схем")
     o = (await core.op_order("h1", VKEY, ev["seq"], "принеси 60 схем", "large", to="h1"))["order"]
-    q = (await core.op_ledger("h1", SKEY, "ask", text="можно из сундука?", order=o["id"]))["question"]
+    q = (await core.op_ledger("h1", SKEY, "ask", text="можно из сундука?", order=o["id"], to="h1",
+                              perm=["take_chests", "take_lines"]))["question"]
     yes = owner_said(fake, "да")
     await core.op_order("h1", VKEY, yes["seq"], "да", "large", answer_to=q["id"])
     steps = [{"do": "extract", "args": {"target": CHEST, "items": {"electronic-circuit": 60}}}]
@@ -324,7 +333,7 @@ async def test_approved_package_runs_with_owner_ok(core, fake, body):
     await core.op_inbox("h1", SKEY, ack=[o["id"]])
     await core.packages.step()
     assert core.ledger().get("h1", p["id"])["status"] == "running"
-    # a question without perm is about taking from the owner: only those keys are lifted
+    # only the keys the question named are lifted
     assert last(fake, "act")["owner_ok"] == ["take_chests", "take_lines"]
 
 
@@ -336,7 +345,7 @@ async def test_plain_package_runs_without_owner_ok(core, fake, body):
     assert "owner_ok" not in last(fake, "act")
 
 
-async def strategist_leave(core, fake, perm=None):
+async def strategist_leave(core, fake, perm="take_chests"):
     await core.op_brief("h1", SKEY)
     await core.op_brief("h1", VKEY)
     ev = owner_said(fake, "принеси 60 схем")
@@ -378,7 +387,8 @@ async def test_package_leave_expires_while_it_waits(core, fake, body, monkeypatc
     monkeypatch.setattr(L, "now", lambda: t + L.PACKAGE_LEAVE_MAX_AGE + 1)
     await core.packages.step()
     got = core.ledger().get("h1", p["id"])
-    assert got["status"] == "failed" and "старше" in got["plan"]["text"]
+    # a stale «да» is asked again: the package waits for it, nothing goes to the body
+    assert got["status"] == "paused" and got["paused_reason"] == "leave_expired"
     assert not [r for r in fake.mod.requests[n:] if r.get("op") == "act"]
 
 
@@ -458,6 +468,7 @@ def panel(fake, **data):
 
 
 async def test_panel_thoughts_auto_scale_and_combat(core, fake, body):
+    mod_settings(fake)                  # the window comes with a mod that tells its settings
     await core.op_brief("h1", VKEY)
     panel(fake, action="thoughts", on=True)
     panel(fake, action="auto", on=True, goal="развивай науку")
@@ -495,15 +506,26 @@ async def test_panel_ignores_malformed_helper_and_repeated_events(core, fake, bo
     ev = panel(fake, action="scale", n=2)
     await core.panel_poll()
     core.ledger().mutate(L.clear_rescale)
-    core._on_panel(ev)                                          # the same event seen again by a wait
+    await core._on_panel(ev)                                    # the same event seen again by a wait
     assert L.rescale_of(core.ledger().data()) is None
 
 
 async def test_panel_event_seen_by_a_wait_is_applied(core, fake, body):
     await core.op_wait("h1", KEY, timeout=0)
-    panel(fake, action="scale", n=2)
+    panel(fake, action="scale", n=3)
     w = await core.op_wait("h1", VKEY, timeout=0)
     assert any(e["kind"] == "owner_panel" for e in w["events"])
+    assert L.rescale_of(core.ledger().data())["n"] == 3
+
+
+async def test_panel_scale_to_as_many_as_live_restarts_nothing(core, fake, body):
+    await core.op_brief("h1", VKEY)
+    panel(fake, action="scale", n=2, alive=2)          # two bodies with pilots, «Применить» on 2
+    await core.panel_poll()
+    assert L.rescale_of(core.ledger().data()) is None
+    assert core._panel_log[-1]["skipped"] == "no_change"
+    panel(fake, action="scale", n=2, alive=1)          # one body died: two is a change
+    await core.panel_poll()
     assert L.rescale_of(core.ledger().data())["n"] == 2
 
 
@@ -526,18 +548,21 @@ def test_panel_event_schema():
 async def test_voice_scale_on_a_fresh_owner_message(core, fake, body):
     await core.op_wait("h1", KEY, timeout=0)
     ev = owner_said(fake, "добавь двух: один на руду, другой на печи")
-    out = await core.op_ledger("h1", VKEY, "scale", n=3, tasks=[{"to": "h2", "text": "руда"}, {"text": "печи"}],
+    # two helpers now, two more: four — the number is the owner's, not the voice's
+    e = await refused(core.op_ledger("h1", VKEY, "scale", n=3, said_seq=ev["seq"]))
+    assert e.code == "bad_args" and "n = 4" in e.text
+    out = await core.op_ledger("h1", VKEY, "scale", n=4, tasks=[{"to": "h2", "text": "руда"}, {"text": "печи"}],
                                said_seq=ev["seq"])
-    assert out["rescale"] == {"n": 3, "tasks": [{"text": "руда", "to": "h2"}, {"text": "печи"}], "from": "chat"}
+    assert out["rescale"] == {"n": 4, "tasks": [{"text": "руда", "to": "h2"}, {"text": "печи"}], "from": "chat"}
     for key in (KEY, VKEY, SKEY):
-        assert (await core.op_brief("h1", key))["rescale"]["n"] == 3
+        assert (await core.op_brief("h1", key))["rescale"]["n"] == 4
     w = await core.op_wait("h1", KEY, timeout=0)
     assert any(e["kind"] == "rescale" for e in w["events"])
     # the dispatcher sees the owner's own words next to the voice's n and tasks
     got = await core.op_rescale("h1", HKEY, "get")
     assert got["rescale"]["owner_said"] == "добавь двух: один на руду, другой на печи"
     # one message — one restart
-    e = await refused(core.op_ledger("h1", VKEY, "scale", n=2, said_seq=ev["seq"]))
+    e = await refused(core.op_ledger("h1", VKEY, "scale", n=4, said_seq=ev["seq"]))
     assert e.code == "bad_args" and "already" in e.text
 
 
@@ -605,19 +630,29 @@ async def test_one_yes_gives_leave_to_one_open_package(core, fake, body):
     p = (await core.op_ledger("h1", SKEY, "put", take_package(o, q)))["package"]
     e = await refused(core.op_ledger("h1", SKEY, "put", dict(take_package(o, q), name="ещё схемы")))
     assert e.code == "bad_args" and "уже отдано пакету" in e.text
-    # the same «да» is no leave for a single call either
+    # the same «да» is no leave for a single call either: it was asked about a package
     e = await refused(core.op_act("h1", KEY, "get_items", TAKE_LINES, approved=q["id"], order=o["id"]))
-    assert e.code == "bad_args" and "отдано пакету" in e.text
+    assert e.code == "bad_args" and "не об отдельных действиях" in e.text
     # once the package is closed the owner's answer may go to its corrected copy
     await core.op_ledger("h1", SKEY, "cancel", id=p["id"])
     await core.op_ledger("h1", SKEY, "put", dict(take_package(o, q), name="схемы, ещё раз"))
 
 
 async def test_yes_spent_on_calls_gives_no_leave_to_a_package(core, fake, body):
-    o, q = await strategist_leave(core, fake, perm=["take_lines"])
+    await core.op_brief("h1", SKEY)
+    await core.op_brief("h1", VKEY)
+    ev = owner_said(fake, "принеси 60 схем")
+    o = (await core.op_order("h1", VKEY, ev["seq"], "принеси 60 схем", "large", to="h1"))["order"]
+    # the strategist asks for single calls of the body: the pilot uses the «да»
+    q = (await core.op_ledger("h1", SKEY, "ask", text="можно с ленты?", order=o["id"], perm="take_lines",
+                              use="call", to="h1", do="get_items"))["question"]
+    await core.op_order("h1", VKEY, owner_said(fake, "да")["seq"], "да", "large", answer_to=q["id"])
     await core.op_act("h1", KEY, "get_items", TAKE_LINES, approved=q["id"], order=o["id"])
     e = await refused(core.op_ledger("h1", SKEY, "put", take_package(o, q)))
-    assert e.code == "bad_args" and "отдельных вызовов" in e.text
+    assert e.code == "bad_args" and "об отдельных действиях" in e.text
+    # and never another body's
+    e = await refused(core.op_act("h2", "p" * 40, "get_items", TAKE_LINES, approved=q["id"], order=o["id"]))
+    assert e.code == "bad_args"
 
 
 async def test_package_leave_bound_to_another_package_is_refused_when_it_goes(core, fake, body):

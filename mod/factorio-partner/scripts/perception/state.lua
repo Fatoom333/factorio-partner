@@ -8,6 +8,7 @@ local jobs = require("scripts.core.jobs")
 local metrics = require("scripts.core.metrics")
 local vis = require("scripts.core.vis")
 local armor_lib = require("scripts.lib.armor")
+local evacuate = require("scripts.reflexes.evacuate")
 -- Реестр помощников ядра: нужен только для поля `state.body`; без него — запасное значение.
 local registry_ok, core_registry = pcall(require, "scripts.core.registry")
 if not registry_ok then core_registry = nil end
@@ -462,6 +463,58 @@ local function module_errors_last()
   return {}
 end
 
+--- hold хозяина: {kind, tick, named, by, failed?} или nil.
+local function hold_of(helper_id)
+  local h = jobs.held(helper_id)
+  if type(h) ~= "table" then return nil end
+  local out = { kind = h.kind, tick = h.tick, named = h.named == true, by = h.by or "chat" }
+  if h.failed ~= nil then out.failed = h.failed end
+  return out
+end
+
+--- Идёт отступление flee: {since_tick, threat={name,pos}} или nil.
+local function flee_of(helper_id)
+  local all = storage.reflex_state
+  local st = type(all) == "table" and all[helper_id] or nil
+  local f = type(st) == "table" and st.flee or nil
+  if type(f) ~= "table" then return nil end
+  local out = { since_tick = f.started }
+  if type(f.threat) == "table" then
+    out.threat = { name = f.threat.name, pos = f.threat.pos and C.rpos(f.threat.pos) or nil }
+  end
+  return out
+end
+
+--- Охрана (reflexes/evacuate.lua summary) или nil: охраны нет или модуль её не отдаёт.
+local function evacuate_of(helper_id)
+  local ok, sum = pcall(evacuate.summary, helper_id)
+  if ok and type(sum) == "table" then return sum end
+  return nil
+end
+
+--- Типы рефлексов тела в порядке набора.
+local function reflex_types(helper_id)
+  local all = storage.reflexes
+  local set = type(all) == "table" and all[helper_id] or nil
+  local out = {}
+  if type(set) == "table" then
+    for _, r in ipairs(set) do
+      if type(r) == "table" and type(r.type) == "string" then out[#out + 1] = r.type end
+    end
+  end
+  return out
+end
+
+--- Кто дал активную задачу: "owner" — слово хозяина («иди ко мне»), "reflex" — рефлекс или возврат после него.
+local function job_by(helper_id)
+  local a = jobs.active(helper_id)
+  local req = type(a) == "table" and a.req or nil
+  if type(req) ~= "string" then return nil end
+  if req == "owner_words" then return "owner" end
+  if req:sub(1, 7) == "reflex:" or req:sub(1, 7) == "resume:" then return "reflex" end
+  return nil
+end
+
 local function state_op(args, ctx)
   args = C.check_args(args)
   C.allow_only(args, {})
@@ -477,6 +530,7 @@ local function state_op(args, ctx)
   end
 
   local job, queue = C.job_summary(helper_id)
+  if job ~= nil then job.by = job_by(helper_id) end
   local idle_ticks, busy_share, busy_window = metrics.snapshot(helper_id, game.tick)
 
   return {
@@ -498,6 +552,10 @@ local function state_op(args, ctx)
     robots = robots(e),
     job = job,
     queue = queue,
+    hold = hold_of(helper_id),
+    flee = flee_of(helper_id),
+    evacuate = evacuate_of(helper_id),
+    reflexes = reflex_types(helper_id),
     idle_ticks = idle_ticks,
     busy_share = busy_share and floor(busy_share * 100 + 0.5) / 100 or nil,
     busy_window = busy_window,

@@ -17,7 +17,7 @@
 | `extract` | `target, items?` (нет → всё), `equip?:bool` | `{extracted: items, missing?: items, equipped?, unequipped?}` |
 | `collect` | `items, center?│near?:"player", radius?=64, from_lines?=false` | `{collected: items, missing: items, from:[unit], lines?}` |
 | `get_items` | `items, radius?=64, from_lines?=false` | `{have: items, from: {inventory?, storage?, crafted?, smelted?, mined?: items}, shortfall?: [{item, missing, reason, via?, in_lines?, lines_at?, lines_item?, hint?}]}` |
-| `pickup` | `corpse?:true` (свой последний труп) │ `target?` (труп: `{name:"character-corpse", pos}`) │ `area?` (предметы на земле) | `{picked: items, equipped?, armor?}` |
+| `pickup` | `corpse?:true` (свой последний неподобранный труп) │ `target?` (труп: `{name:"character-corpse", pos}`) │ `area?` (предметы на земле) | `{picked: items, equipped?, armor?}` |
 | `equip` | `item` (броня из инвентаря помощника) | `{equipped, unequipped?, armor}` |
 | `armor_grid` | `put?: items, take?: items` (хотя бы одно) | `{placed?, not_placed?, taken?, not_taken?, armor}` |
 | `rotate` | `target, direction:0│4│8│12` | `{name, pos, direction, was}` |
@@ -279,7 +279,7 @@
 
 ### `get_items`
 Довести карманы помощника до `items` (`{имя: число}` — сколько каждого предмета должно **стать** в
-инвентаре, а не сколько добавить): `radius?=64` (1..128) — где искать склады вокруг помощника и печи
+инвентаре, а не сколько добавить; отложенное под охрану `evacuate` не в счёт): `radius?=64` (1..128) — где искать склады вокруг помощника и печи
 вокруг точки, где задачу дали; `from_lines?=false` — разрешение хозяина брать и из выходов его линий и
 выходных слотов машин (как у `collect`).
 Одно действие вместо цепочки `collect` + `craft` + `mine` + `insert`. Для каждого предмета по порядку:
@@ -343,7 +343,8 @@
 ### `pickup`
 Ровно одно из `corpse:true`, `target` и `area` (`corpse:false` — `bad_args`).
 - **Свой труп** — `corpse:true`: последний труп этого помощника по записи рефлекса смерти (место
-  трупа, поверхность и тик смерти; запись переживает возрождение и заменяется следующей смертью).
+  трупа, поверхность и тик смерти; запись переживает возрождение). Погиб ещё раз, не дойдя, — своими
+  остаются оба: сначала берётся последний, следующий `pickup{corpse:true}` — за предыдущим.
   Берётся труп персонажа в 3 клетках от записанного места, у которого тик смерти
   (`character_corpse_tick_of_death`) совпадает с записанным, — трупы хозяина и других помощников так
   не берутся, только явной целью `target`. Дальше — как у трупа целью. Записи нет, труп уже забран
@@ -958,7 +959,7 @@ pos, dir?, items?│fluid?}], dry_run?}` + поля `build_ghosts` после с
 | `extract` | `take-chests` или `take-lines` | цель — выход линии или машины: `take-lines`; свободный сундук: `take-chests`; себя, труп, цель без инвентаря — не проверяется |
 | `collect`, `get_items` | `take-chests` или `take-lines` | `take-lines` при `from_lines:true` |
 | `get_items` | `smelt` | на ходу, когда нужна печь хозяина |
-| `deconstruct` | `deconstruct-own`, `deconstruct-owner`, `chop` | постройка помощника / постройка хозяина (у неё есть `last_user`) / дерево или камень (нейтральная сила) |
+| `deconstruct` | `deconstruct-own`, `deconstruct-owner`, `chop` | постройка помощника / постройка хозяина / дерево или камень (нейтральная сила) |
 | `set_recipe` | `set-recipe` или `deconstruct-own` | машина хозяина / машина помощника |
 | `mine` | `chop` | цель — не руда (дерево, камень); руда проверки не требует |
 | `walk`, `approach` (и цель `follow`) | `walk-far` | цель дальше `partner-far-distance` клеток от хозяина; хозяина нет в игре — не проверяется |
@@ -973,6 +974,9 @@ pos, dir?, items?│fluid?}], dry_run?}` + поля `build_ghosts` после с
 - `extract`, плавка в `get_items`: `take-chests`, `take-lines` и `smelt` касаются только построек хозяина
   (поставил игрок); свои машины, сундуки и печи помощников — без разрешений. При «нельзя» или без разрешения
   на `smelt` `get_items` плавит только в печах помощников.
+- «Своя» постройка — только та, что поставил помощник и мод записал это (`storage.own_built`); всё остальное в
+  силе хозяина — хозяйское: поставленное игроком, по его призраку, другим модом и помощниками до появления записи.
+- `rotate` на постройке хозяина — `rotate-owner`, `build_blueprint{partial:true}` — `superforced`.
 - `mine{target}` на постройке — как её разбор (`deconstruct-own` / `deconstruct-owner`).
 - `spend`: `build_layout` — предметы построек блока и их `insert`; `build_blueprint` — по предмету на
   постройку и плитку чертежа и запросы предметов (модули); `build_ghosts` — по призраку в области;

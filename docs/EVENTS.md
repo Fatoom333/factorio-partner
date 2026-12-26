@@ -34,27 +34,33 @@
 | `plan_done` | `{job, do:"plan", status, code?, text?, at?, steps, done, failed, skipped, marks, from_step?, failures?, last?, inventory_delta?}` — итог плана («plan_done») | действие `plan` |
 | `attacked` | `{by, damage, health}` — только **первое** за эпизод | рефлексы |
 | `health_low` | `{health, max}` — здоровье < 40 % | рефлексы |
-| `died` | `{pos, corpse?:pos}` | рефлексы |
-| `respawned` | `{pos, reason?}` | рефлексы, ядро |
+| `died` | `{pos, corpse?:pos, surface, respawn_s, said}` | рефлексы |
+| `respawned` | `{pos, reason?, corpse?:{pos, surface}, said?}` | рефлексы, ядро |
 | `reflex_done` | `{type, outcome:"ok"│"failed", detail}` — итог рефлекса, не каждое срабатывание | рефлексы |
 | `inventory_full` | `{job?}` | действия |
-| `player_said` (хозяин) | `{player, owner:true, text, pos, selected?:{name, pos, unit_number?}, gps?:[{pos, surface?}], auto_reply?:true, word?:{kind, helpers}}` (поля `auto_reply` и `word` — «Слово хозяина») | ядро |
+| `player_said` (хозяин) | `{player, owner:true, text, pos, selected?:{name, pos, unit_number?}, gps?:[{pos, surface?}], auto_reply?:true, word?:{kind, helpers}, mod_said?}` (поля `auto_reply` и `word` — «Слово хозяина») | ядро |
 | `craft_done` | `{recipe, crafted: items, queued:int}` — фоновый крафт готов | ядро |
 | `evacuate_started` | `{area, threat:{name, pos, dist}}` — враг подошёл к области, мод разбирает постройки | рефлексы |
 | `evacuated` | `{taken, lost, left?, kept?, reason?:"cancelled"│"owner_stop"│"threatened"│"unguarded"}` — разбор закончен; все поля — `{имя постройки: число}` (`lost` — разрушено до разбора или разобрано кем-то, кроме охраны другого помощника, `left` — не вышло или не успел, `kept` — не трогал: разбор запрещён хозяином или сундук с содержимым) | рефлексы |
 | `evacuate_restored` | `{placed, missing, failed?, left?, reset?, reset_why?, off?, reason?:"owner_forbids"│"cancelled"│"threatened"│"dropped"}` — постройки возвращены по снимку; `missing` — `{ключ предмета: число}` (ключ — имя, у другого качества `имя@качество`), `reset_why` — `{имя постройки: [причина]}`, остальные — `{имя постройки: число}` (`left` — осталось в карманах, `reset` — поставлено без части настроек: `wire_to_gone` — провод вёл к постройке, которой больше нет, `wire` — провод не соединился, `settings` — настройку движок не принял, `modules` — модули не встали, `lossy` — настройки, которых мод не переносит: текст, звук, имя и лимит станции, сигналы роботопорта и семафоров и т. п.); `off:true` — охрану сняли кнопкой хозяина, рефлекса больше нет в наборе | рефлексы |
 | `evacuate_missing` | `{items: {ключ предмета: число}}` — для возврата не хватает предметов в карманах (ключ — имя, у другого качества `имя@качество`) | рефлексы |
+| `evacuate_waiting` | `{reason:"owner_hold"│"build_denied"│"dead", held, items?, said}` — тихо уже `return_after_s`, а возврат построек не начат; повтор раз в 5 минут, не больше 3 раз | рефлексы |
+| `evacuate_blind` | `{visible, box, said:false}` — часть области охраны не видна (`visible` — видимая доля 0..1), врага там мод не заметит: при постановке охраны и когда область перестала быть видна | рефлексы |
+| `reflex_blocked` | `{type, perm, text}` — рефлекс из набора запрещён настройкой мода и не работает; раз на рефлекс до смены настройки | рефлексы |
+| `come_failed` | `{reason, said:true, follow_job?}` — «иди ко мне» не вышло: `owner_no_body`, `other_surface`, `no_path` или код ошибки `follow` | ядро |
+| `orders_dropped` | `{reason:"reloaded"│"restart_lost", orders:[{id, text}], say}` — поручения хозяина сняты загрузкой сейва или потеряны при перезапуске сервера; голосу, стратегу, пилоту | сервер |
+| `ledger_recovered` | `{from:"bak"│"empty", bad, say}` — файл пакетов был испорчен и отложен под именем `bad`; голосу и стратегу | сервер |
 | `task` | `{id, from:"strategist", text, duty, area?, tick, helper, status?:"cancelled"}` — задание стратега пилоту (сервер, MCP.md «Задания стратега пилоту»); при снятии — `status:"cancelled"` | сервер |
 | `task_report` | `{id, status:"done"│"failed"│"no_tool", text, helper, task, duty}` — ответ пилота на задание | сервер |
-| `owner_forgot` | `{what:[{kind:"package"│"task"│"question"│"order", id, helper?}], owner_said, said_seq}` — хозяин сказал «забудь / отмени / не надо», голос снял названное (MCP.md «Забудь»); громкое, стратегу и затронутым пилотам: бросить дело сразу | сервер |
+| `owner_forgot` | `{what:[{kind:"package"│"task"│"question"│"order", id, helper?}], owner_said, said_seq, order?, text?}` (`order`, `text` — снято мелкое поручение, уже взятое пилотом) — хозяин сказал «забудь / отмени / не надо», голос снял названное (MCP.md «Забудь»); громкое, стратегу и затронутым пилотам: бросить дело сразу | сервер |
 | `strategist_question` | `{id, text, in_chat, from?:"pilot", helper?, remind?, waiting_s?}` — вопрос стратега или пилота хозяину; сервер сам сказал его в чат (`in_chat:true`, тихое) или не смог (`false`, громкое — голос спросит сам); голосу (MCP.md «Вопросы стратега и пилота хозяину») | сервер |
 | `question_answered` | `{id, by:"strategist"│"pilot", owner_said, helper?}` — автор вопроса закрыл его ответом хозяина; тихое, голосу | сервер |
-| `reflex_resumed` | `{type:"flee"│"evacuate", jobs:[{job, do}], reason?}` — мод сам вернул задачи после отступления | рефлексы |
+| `reflex_resumed` | `{type:"flee"│"evacuate", jobs:[{job, do}], reason?, dropped?:[{do, why:"progress_unknown"}]}` (`dropped` — задачи, которые мод не вернул: неизвестно, сколько уже сделано) — мод сам вернул задачи после отступления | рефлексы |
 | `ammo_low` | `{item?, turret:pos}` — турели нужны патроны, а у помощника их нет | рефлексы |
 | `ammo_unsafe` | `{turret:pos, enemy:pos, name, reason}` — к дальней турели не подойти, не выйдя перед линией турелей (`reason`: `enemy_closer`│`behind`│`keep_away`│`attacked`); не чаще раза в минуту | рефлексы |
-| `owner_stop` | `{kind:"stop"│"come", seq, helpers:[id], follow_failed?:[id]}` — хозяин сказал «стоп» или «иди сюда» («Слово хозяина»), `helper:nil` | ядро |
-| `owner_resume` | `{seq, helpers:[id]}` — хозяин сказал «продолжай», hold снят («Слово хозяина»), `helper:nil` | ядро |
-| `owner_panel` | `{action:"scale", n}` │ `{action:"thoughts", on}` │ `{action:"auto", on, goal?}` │ `{action:"combat", on, denied?}` │ `{action:"hold"}` │ `{action:"resume"}` │ `{action:"guard", helper?, center?, radius?, refused?, why?}` │ `{action:"unguard", helper, later?, refused?, why?}` — хозяин нажал в окне панели («Панель хозяина» ниже); `helper:nil`. Мод шлёт его только от хозяина: нажатие другого игрока игнорируется | панель (`core/panel.lua`) |
+| `owner_stop` | `{kind:"stop"│"come", seq, helpers:[id], follow_failed?:[id], by:"chat"│"panel", named}` — хозяин сказал «стоп» или «иди сюда» («Слово хозяина»), `helper:nil` | ядро |
+| `owner_resume` | `{seq, helpers:[id], by:"chat"│"panel"}` — хозяин сказал «продолжай», hold снят («Слово хозяина»), `helper:nil` | ядро |
+| `owner_panel` | `{action:"scale", n, alive}` │ `{action:"thoughts", on}` │ `{action:"auto", on, goal?}` │ `{action:"combat", on, denied?}` │ `{action:"hold"}` │ `{action:"resume"}` │ `{action:"guard", helper?, center?, radius?, refused?, why?}` │ `{action:"unguard", helper, later?, refused?, why?}` — хозяин нажал в окне панели («Панель хозяина» ниже); `helper:nil`. Мод шлёт его только от хозяина: нажатие другого игрока игнорируется | панель (`core/panel.lua`) |
 | `rescale` | `{n, tasks:[{to?, text}], from:"panel"│"chat"}` — хозяин просит перезапустить роли на `n` помощников (MCP.md «Перезапуск на другое число помощников»); будит голос и стратега, остальные роли видят `rescale` в `partner_brief` | сервер |
 | `helper_lost` | `{reason}` — тело исчезло не по смерти | ядро |
 | `follow_lag` | `{job, dist, pos, owner, detour}` — `follow` отстал от хозяина дальше 60 клеток дольше 30 с; один раз за отставание (ACTIONS.md «follow») | действие `follow` |
@@ -136,7 +142,7 @@
 |---|---|---|
 | стоп | в сообщении есть слово из списка (по умолчанию «стоп, стой, остановись, отмена, stop»). Для «стоп», «стой», «stop» все остальные слова, кроме обращения по имени, должны быть из короткого списка хвостов: «всё», «там», «тут», «сейчас», «быстро», «немедленно», «срочно», «пожалуйста», «ну», «же», «эй», «ладно», «уже», «ты», «it», «now», «right», «please», «hey», «ok» и т. п. («Стоп! Всё!», «стой там», «stop it now»). Для остальных слов списка сообщение до 3 слов (слова вроде «ну», «пожалуйста», «там» не считаются) начинается этим словом или кончается им, и перед ним нет «не / no / not / без / ни» | снимает все задачи (`job_failed{code:"cancelled"}`) и весь ручной крафт (по записи с конца очереди; промежуточные крафты снимаются вместе со своим главным), сбрасывает возврат после отступления, включает `hold`, пишет в чат «Стою.», шлёт `owner_stop{kind:"stop"}`. Фоновые крафты забываются без `craft_done`, только если очередь крафта удалось опустошить; иначе `craft_done` придёт как обычно |
 | иди сюда | сообщение целиком — фраза из списка (по умолчанию «иди сюда, ко мне, иди ко мне, come, come here»), «пожалуйста» и подобное не мешает | то же, затем снимает прежний `hold` и ставит `follow{distance:3, duration_s:600}` к хозяину; hold `come`, «Иду.», `owner_stop{kind:"come"}`. Follow не встал — в чат «Не могу подойти (<код>). Стою.», id помощника в `follow_failed`, hold `come` всё равно стоит |
-| что делаешь | сообщение целиком — «что делаешь», «чем занят», «что происходит», «статус», «status» | отвечает шаблоном «Сейчас: <действие> (done/total). В очереди ещё N.» (или «Сейчас свободен.»); работу не трогает, hold не ставит, события кроме `player_said` нет |
+| что делаешь | сообщение целиком — «что делаешь», «чем занят», «что происходит», «статус», «status» | говорит, что знает сам: задачу («Сейчас: <действие> (done/total). В очереди ещё N.») или `hold`; ни того, ни другого нет — молчит. Сказанное — в `player_said.mod_said`, `auto_reply` нет: голос отвечает по `partner_brief`, где видны поручения и пакеты. Работу не трогает, hold не ставит |
 | продолжай | сообщение целиком — «продолжай», «работай», «continue» и т. п., и у адресата стоит `hold` | снимает `hold`, «Продолжаю.», `owner_resume` |
 | не охраняй | сообщение целиком — «не охраняй», «сними охрану», «хватит охранять», «перестань охранять», «stop guarding», «unguard», «don't guard» и т. п.; адресат по имени — у него есть `evacuate` (чей бы ни был); без имени — тела с охраной хозяина (поставленной кнопкой «Охранять здесь») | снимает охрану, как кнопка «Снять охрану» («Панель хозяина»): в спокойной фазе `evacuate` уходит из набора сразу, «Охрану снял.»; идёт эвакуация или постройки ждут возврата — после возврата (`evacuate_restored{off:true}`), «Сниму охрану, когда поставлю разобранное обратно.». Отдельного события нет: `player_said` с `word{kind:"unguard"}`. Охраны у адресата нет — обычное сообщение агенту |
 
@@ -154,16 +160,19 @@
 а «Claude7, продолжай» ничего не сделает.
 
 **`player_said` и двойной ответ.** Событие уходит агенту как раньше, но если мод уже отреагировал, в `data`
-добавлено `auto_reply:true` и `word:{kind:"stop"|"come"|"status"|"resume"|"unguard", helpers:[id,…]}`. Агент не
-отвечает в чат на такое сообщение и не повторяет действие: стоп уже выполнен, статус уже в чате. Номер
+добавлено `auto_reply:true` и `word:{kind:"stop"|"come"|"resume"|"unguard", helpers:[id,…]}` (у «что делаешь» — только `word{kind:"status"}`). Агент не
+отвечает в чат на такое сообщение и не повторяет действие: стоп уже выполнен. Номер
 `player_said` совпадает с `seq` в `owner_stop`.
 
-**`owner_stop`** (громкое, `helper:nil`): `{kind:"stop"|"come", seq, helpers:[id,…], follow_failed?}` — `seq`
+**`owner_stop`** (громкое, `helper:nil`): `{kind:"stop"|"come", seq, helpers:[id,…], follow_failed?, by, named}` — `by` —
+сказано в чате или нажато в окне, `named` — сказано по имени, `seq`
 это номер `player_said` с этим словом, `helpers` — кого остановили, `follow_failed` — у кого не встал follow
 к хозяину. Приходит **после** `job_failed` снятых задач.
 **`owner_resume`** (громкое): `{seq, helpers}` — мод снял `hold` по слову «продолжай».
 
-**`hold`.** `storage.owner_hold[id] = {kind:"stop"|"come", tick, seq}`. Пока он стоит:
+**`hold`.** `storage.owner_hold[id] = {kind:"stop"|"come", tick, seq, named, by:"chat"|"panel", job?, failed?}`: `named` —
+слово было сказано этому телу по имени, `job` — задача `follow` после «иди ко мне», `failed` — почему она не
+вышла. Пока он стоит:
 - `act` этого помощника отвечает ошибкой `owner_hold` — и агенту, и рефлексам (`ammo`, `upkeep` ставят
   задачи через `act`, а подачу в досягаемости при hold тоже не делают; проверка в коде —
   `jobs.held(id)`);
@@ -181,10 +190,13 @@
    «что делаешь», «продолжай»); оно адресовано по имени другому помощнику; это сообщение уже сняло hold у
    этого помощника. Одно сообщение без имени снимает hold у каждого помощника по разу, адресованное по
    имени — только у того, к кому обращено. Ответ — `{released:[id]}` (`[]`, если hold не стоял). Без
-   `release` операция возвращает `{hold:{id:{kind, tick, seq}}}`; `helper` тогда необязателен (без него —
+   `release` операция возвращает `{hold:{id:{…все поля записи}}}`; `helper` тогда необязателен (без него —
    все помощники);
 3. «стоп» или «иди сюда» ещё раз — прежний hold заменяется новым;
+   Hold с `named:true` снимает только сообщение, где это тело названо по имени (иначе `bad_args`);
 4. помощника убрали (`helper_remove`) — hold пропадает в течение секунды.
+
+Снятие hold отменяет и задачу `follow`, которую поставило «иди ко мне».
 
 Смерть помощника hold не снимает: он остаётся и после возрождения, и новое тело тоже ждёт слова хозяина.
 Агент ничего не возобновляет сам, пока hold стоит и нового сообщения хозяина нет.
@@ -203,6 +215,7 @@
   `corpse` — где лежит труп с вещами (его нет, если движок не сообщил о трупе). Мод запоминает
   последний труп помощника (место, поверхность, тик смерти): его забирает `pickup{corpse:true}`, а
   броню из него мод сам надевает в пустой слот (ACTIONS.md «pickup»).
+- Мод сам пишет в чат «Погиб у [gps]…» и «Вернулся…» (`said:true`): голос этого не повторяет.
 - Пустой слот брони после возрождения: первые 10 минут жизни нового тела мод раз в секунду смотрит
   карманы; есть броня — надевает лучшую (больше сетка, затем модули), шумное `armor_equipped{item,
   armor}`; броню надели иначе или время вышло — больше не смотрит.
@@ -232,17 +245,24 @@
 | событие | data | кому |
 |---|---|---|
 | `package_started` | `{id, name, job, from_step, steps}` — пакет ушёл в мод задачей `plan` | пилот |
-| `package_paused` | `{id, name, reason:"owner_order"│"owner_stop"│"cancelled"│"cancel_all"│"reloaded"│"duty"│"evacuate", from_step, order?, task?, area?, why?}` | пилот, стратег |
-| `package_verified` | `{id, name, checks:[{kind, item?, at_least│at_most, value, ok}]}` — все проверки выполнены | пилот, стратег |
-| `package_unmet` | `{id, name, checks:[…, error?]}` — план дошёл до конца, но проверка не выполнена | пилот, стратег |
-| `package_failed` | `{id, name, code, text?, at?, failures?}` — план оборван отказом шага или мод не принял его | пилот, стратег |
+| `package_paused` | `{id, name, reason:"owner_order"│"owner_stop"│"urgent"│"replaced"│"cancelled"│"cancel_all"│"reloaded"│"helper_lost"│"duty"│"task"│"guard"│"leave_expired"│"evacuate", from_step, paused_by?:"owner", order?, task?, area?, why?, say?}` | пилот, стратег; голосу — только `guard` и `leave_expired` |
+| `package_waits` | `{package, name, reason:"owner_hold"│"owner_follow"│"no_pilot"│"game_paused"}` — пакет не ставится; раз на пакет и причину | голос, стратег |
+| `package_cancelled` | `{id, name, by:"owner"│"strategist"│"pilot"│"server", was, order?, why?, say}`; `why` у `server` — `helper_lost`, `order_forgotten`, `no_pilot` | пилот, стратег, голос |
+| `package_verified` | `{id, name, checks:[{kind, item?, at_least│at_most, value, ok}], say}` — все проверки выполнены | пилот, стратег, голос |
+| `package_unmet` | `{id, name, checks:[…, error?], say}` — план дошёл до конца, но проверка не выполнена | пилот, стратег, голос |
+| `package_failed` | `{id, name, code, text?, at?, failures?, say}` — план оборван отказом шага или мод не принял его | пилот, стратег, голос |
 
+- `say` — готовая строка для хозяина: голос говорит её как есть.
 - Проверки меряются через 2 минуты игрового времени после `plan_done`, теми же чтениями, что у агента
   (`stock`, `rates`, `ghosts`); `value` — найденное значение.
 - `package_paused`: `owner_order` — крупное поручение хозяина, пакет встал на границе шага (`order` —
   id поручения); `owner_stop` — «стоп» / «иди сюда», продолжит после «продолжай»; `cancelled` — план
   сняли мимо пакета; `cancel_all` — сняты все задачи помощника (`partner_cancel{all:true}`), ждущие
-  пакеты встали вместе с идущим; `reloaded` — загружен сейв; `evacuate` — план снял рефлекс `evacuate`
+  пакеты встали вместе с идущим; `paused_by:"owner"` — остановил хозяин, `resume` только после его нового
+  поручения; `urgent` — срочное мелкое поручение, пакет продолжит сам после него; `replaced` — тело, стоявшее по
+  «стоп», взяло новое поручение; `guard` — стройка вне области, которую хозяин велел охранять; `leave_expired` —
+  «да» хозяина устарело; `helper_lost` — тело пропало; `task`, `duty` — тело занято заданием стратега;
+  `reloaded` — загружен сейв; `evacuate` — план снял рефлекс `evacuate`
   (или отступление перед ним): мод сам поставит его снова после возврата построек, пакет снова `running`
   (`reflex_resumed{type:"evacuate"}`), а пока ни один другой пакет не начинается. Не вернул (агент
   поставил своё, «стоп» хозяина, прошло больше 40 минут) — `package_paused{reason:"cancelled",
@@ -391,6 +411,10 @@
   клеток обычной ходьбой. Громкие `evacuate_started` и `evacuated`. Агент снял задачи разбора сам —
   `evacuated{reason:"cancelled"}`, прежние задачи не возвращаются; их снял «стоп» хозяина —
   `reason:"owner_stop"`, и пока hold стоит, эвакуация заново не начинается.
+- **Смерть тела.** Разобранное лежит в трупе, возврат не начинается, пока тело не заберёт своё из трупа
+  (`pickup{corpse:true}`): потом ставится то, что вернулось в карманы. В итогах — `in_corpse`.
+- **Карманы.** Разобранное отложено под охрану: стройка, `place`, `insert` и снабжение того же тела его не
+  тратят (ручной `craft` — может).
 - **Возврат.** Через `return_after_s` без врагов в `threat_radius` и без «стоп» хозяина (при `rebuild`) мод
   ставит постройки из карманов задачами `place` с рецептом, качеством и концом подземной ленты, модули —
   задачами `insert` (по одной на качество). Ставится только то, что разобрало это тело; разрушенное не
@@ -414,6 +438,7 @@
   «спросить» — `needs_owner_ok`, «нельзя» — `owner_forbids`. «Нельзя», поставленное потом, мод проверяет в
   начале каждой эвакуации и возврата. hold хозяина саму эвакуацию не блокирует.
 - Включает рефлекс пилот по заданию стратега (`partner_task`).
+- Возвращённая постройка хозяина остаётся хозяйской: разбор и поворот по-прежнему требуют его разрешения.
 
 ### `watch`
 Шумное `saw_enemy{name, pos, dist}` о ближайшем враге в `radius` (включая гнёзда), не чаще раза в

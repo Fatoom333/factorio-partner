@@ -125,12 +125,13 @@ S.suite("reflex_upkeep", {
       S.eq(W.main.get_item_count("coal"), 46)
   end },
 
-  { "какое топливо: наименьшая теплота из принимаемых; чужая категория не берётся; fuel — только он", function()
+  { "какое топливо: наименьшая теплота из сильного; слабое (дерево) не кладётся; чужая категория не берётся; fuel — только он", function()
       local W = setup({ coal = 20, wood = 20, ["solid-fuel"] = 20, ["nuclear-fuel"] = 1 })
       local _, a = furnace(6, 0, 0)
       set{ { type = "upkeep", fill = 4 } }
       C.run(100)
-      S.eq(a.get_item_count("wood"), 4, "wood дешевле coal и solid-fuel")
+      S.eq(a.get_item_count("coal"), 4, "coal дешевле solid-fuel, дерево не берётся")
+      S.eq(W.main.get_item_count("wood"), 20, "дерево осталось в карманах")
       S.eq(W.main.get_item_count("nuclear-fuel"), 1)
       local W2 = setup({ coal = 20, wood = 20 })
       local _, b = furnace(6, 0, 0)

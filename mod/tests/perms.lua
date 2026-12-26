@@ -15,11 +15,15 @@ local function act(d, args) return C.act(d, args) end
 
 local function bp() return act("build_blueprint", { blob = "abc", anchor = { x = 5, y = 5 }, force = "superforced" }) end
 
+-- Постройка помощника: «своей» её делает только запись мода (perms.mark_own); без записи — хозяйская.
+local function own(e) require("scripts.core.perms").mark_own(e, "h1") return e end
+local function lose(e) require("scripts.core.perms").forget_own(e.unit_number) return e end
+
 local function machine(pos, owned)
   local e = S.nauvis.create_entity{ name = "assembling-machine-1", position = pos, force = "player" }
   rawset(e, "get_recipe", function() return nil, nil end)
   rawset(e, "set_recipe", function() return {} end)
-  if owned then rawset(e, "last_user", { name = "Tartaluga" }) end
+  if owned then rawset(e, "last_user", { name = "Tartaluga" }) else own(e) end
   return e
 end
 
@@ -29,7 +33,7 @@ S.suite("perms", {
       local d = S.okr(S.req("settings", {}))
       S.eq(d.perms, {
         take_chests = "auto", take_lines = "ask", take_inputs = "deny", build = "auto", superforced = "ask",
-        deconstruct_own = "auto", deconstruct_owner = "ask", set_recipe = "ask", chop = "auto", smelt = "auto",
+        deconstruct_own = "auto", deconstruct_owner = "ask", rotate_owner = "ask", set_recipe = "ask", chop = "auto", smelt = "auto",
         spend = "ask", shoot = "ask", turrets = "auto", upkeep = "ask", attack_nests = "deny", walk_far = "auto",
         leave_planet = "deny", auto = "ask",
       })
@@ -140,13 +144,11 @@ S.suite("perms", {
       C.setup()
       set_perm("take-lines", "ask")
       set_perm("take-chests", "deny")
+      C.chest({ x = 3.5, y = 0.5 }, { coal = 5 }) -- сундук хозяина рядом
       S.owner_ok = nil
       S.err(act("get_items", { items = { coal = 1 } }), "owner_forbids")
       S.err(act("collect", { items = { coal = 1 } }), "owner_forbids")
-      S.err(act("get_items", { items = { coal = 1 }, from_lines = true }), "needs_owner_ok")
-      S.err(act("collect", { items = { coal = 1 }, from_lines = true }), "needs_owner_ok")
-      S.owner_ok = { "take_lines" }
-      S.okr(act("get_items", { items = { coal = 1 }, from_lines = true }))
+      S.err(act("collect", { items = { coal = 1 }, from_lines = true }), "owner_forbids")
   end },
 
   { "extract: свободный сундук — take-chests, машина — take-lines; персонажа и пустую цель гейт не трогает", function()
@@ -171,8 +173,8 @@ S.suite("perms", {
       C.setup()
       set_perm("take-chests", "deny")
       set_perm("take-lines", "deny")
-      local ch = C.chest({ x = 3.5, y = 0.5 }, { coal = 5 })
-      local m = S.nauvis.create_entity{ name = "assembling-machine-1", position = { x = 6.5, y = 0.5 }, force = "player" }
+      local ch = own(C.chest({ x = 3.5, y = 0.5 }, { coal = 5 }))
+      local m = own(S.nauvis.create_entity{ name = "assembling-machine-1", position = { x = 6.5, y = 0.5 }, force = "player" })
       local outv = C.inventory{ size = 2, items = { ["iron-gear-wheel"] = 1 } }
       rawset(m, "get_output_inventory", function() return outv end)
       S.owner_ok = nil
@@ -183,15 +185,15 @@ S.suite("perms", {
   { "проверка на ходу: цель стала хозяйской, пока задача ждала, — start отказывает (extract, set_recipe, deconstruct)", function()
       C.setup()
       set_perm("take-chests", "ask")
-      local ch = C.chest({ x = 3.5, y = 0.5 }, { coal = 5 })
+      local ch = own(C.chest({ x = 3.5, y = 0.5 }, { coal = 5 }))
       local mc = machine({ x = 5.5, y = 2.5 }, false)
-      local dc = C.chest({ x = 7.5, y = 0.5 }, {})
+      local dc = own(C.chest({ x = 7.5, y = 0.5 }, {}))
       S.owner_ok = nil
       S.okr(act("wait", { seconds = 1 }))
       local j1 = S.okr(act("extract", { target = { unit_number = ch.unit_number } })).job
       local j2 = S.okr(act("set_recipe", { target = { unit_number = mc.unit_number }, recipe = "iron-gear-wheel" })).job
       local j3 = S.okr(act("deconstruct", { target = { unit_number = dc.unit_number } })).job
-      for _, e in ipairs({ ch, mc, dc }) do rawset(e, "last_user", { name = "Tartaluga" }) end
+      for _, e in ipairs({ ch, mc, dc }) do lose(e) end
       for _, x in ipairs({ { j1, "take-chests" }, { j2, "set-recipe" }, { j3, "deconstruct-owner" } }) do
         local d, kind = C.wait(x[1])
         S.eq({ kind, d.code, d.detail.perm }, { "job_failed", "needs_owner_ok", x[2] }, S.dump(d))
@@ -224,7 +226,7 @@ S.suite("perms", {
 
   { "deconstruct: постройка игрока — deconstruct-owner (спросить), помощника — deconstruct-own (сам)", function()
       C.setup()
-      local mine_ = C.chest({ x = 3.5, y = 0.5 }, {})
+      local mine_ = own(C.chest({ x = 3.5, y = 0.5 }, {}))
       local theirs = C.chest({ x = 5.5, y = 0.5 }, {})
       rawset(theirs, "last_user", { name = "Tartaluga" })
       S.owner_ok = nil

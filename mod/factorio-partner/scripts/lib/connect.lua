@@ -716,12 +716,11 @@ end
 
 -- ------------------------------------------------------------------ счёт предметов
 
---- Чего не хватает в карманах: need − есть │ {}.
-function M.missing(h, need)
-  local main = h.get_main_inventory()
+--- Чего не хватает в карманах (отложенное под охрану не в счёт): need − есть │ {}.
+function M.missing(ctx, need, task)
   local out = {}
   for name, n in pairs(need) do
-    local have = main and inv.count(main, name) or 0
+    local have = B.spendable(ctx, name, task)
     if have < n then out[name] = n - have end
   end
   return out

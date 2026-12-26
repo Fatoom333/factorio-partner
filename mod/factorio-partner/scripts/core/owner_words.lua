@@ -11,9 +11,11 @@
 --               включить hold, ответ «Стою.», громкое owner_stop{kind="stop"}.
 --   подойти   — сообщение целиком равно фразе из `partner-come-phrases`: снять задачи и старый hold,
 --               поставить follow к хозяину, hold, ответ «Иду.», owner_stop{kind="come"}; follow не
---               встал — честный ответ «Не могу подойти…», hold всё равно стоит.
---   статус    — «что делаешь», «чем занят», «что происходит», «статус»: мгновенный ответ шаблоном
---               из состояния мода, работа не прерывается.
+--               встал (хозяина нет на карте, он на другой планете) — честный ответ «Не могу подойти…» и
+--               come_failed, hold всё равно стоит и помнит причину в `failed`.
+--   статус    — «что делаешь», «чем занят», «что происходит», «статус»: работа не прерывается; мод говорит
+--               строку (и кладёт её в player_said.mod_said), только если знает задачу, hold, отступление
+--               или охрану; «свободен» не говорит никогда — поручения и пакеты знает сервер, отвечает голос.
 --   продолжай — «продолжай», «continue» и т.п. при включённом hold: hold снимается, owner_resume.
 --   не охраняй — «не охраняй», «сними охрану», «хватит охранять», «stop guarding», «unguard» и т.п.:
 --               снять охрану (рефлекс evacuate) как кнопкой «Снять охрану» (reflexes/evacuate.lua
@@ -24,12 +26,15 @@
 -- словам одинаково (M.tokens): регистр, пробелы и знаки препинания («Mr. Bot») не важны.
 -- Сообщения не хозяина сюда не попадают вовсе (вызывает events.on_console_chat только для хозяина).
 --
--- hold: storage.owner_hold[id] = {kind="stop"|"come", tick, seq}. Пока он есть, `act` отвечает
--- owner_hold (jobs.op_act) запросам агента и рефлексам, кроме самого отступления flee; возврат к делу
--- после отступления не делается. Проверка для рефлексов — jobs.held(id) (здесь же M.held).
--- Снимается словом «продолжай» (сам мод) или операцией owner_hold{release=true, seq} с номером нового
--- сообщения хозяина, которое мод не разобрал как слово (правила — у M.op_owner_hold). Смерть помощника
--- hold не снимает: он переживает возрождение; сам hold снимается только у убранного помощника.
+-- hold: storage.owner_hold[id] = {kind="stop"|"come", tick, seq, named, by="chat"|"panel", job?, failed?}.
+-- named — слово сказано этому телу по имени («Claude2, стоп»); job — задача follow после «иди ко мне»;
+-- failed — код, если follow не встал или оборвался. Hold ставится и мёртвым телам. Пока он есть, `act`
+-- отвечает owner_hold (jobs.op_act) запросам агента и рефлексам, кроме самого отступления flee; возврат
+-- к делу после отступления не делается. Проверка для рефлексов — jobs.held(id).
+-- Снимается словом «продолжай», кнопкой окна «Продолжайте» (сам мод) или операцией
+-- owner_hold{release=true, seq} с номером нового сообщения хозяина, которое мод не разобрал как слово
+-- (правила — у M.op_owner_hold). Любое снятие отменяет и задачу follow, поставленную «иди ко мне».
+-- Смерть помощника hold не снимает: он переживает возрождение; сам hold снимается только у убранного.
 local util = require("scripts.core.util")
 local err = require("scripts.core.err")
 local schema = require("scripts.core.schema")
@@ -39,6 +44,9 @@ local jobs = require("scripts.core.jobs")
 local nameplate = require("scripts.core.nameplate")
 local ops = require("scripts.core.ops")
 local bgcraft = require("scripts.core.bgcraft")
+local owner = require("scripts.core.owner")
+local evacuate = require("scripts.reflexes.evacuate")
+local follow = require("scripts.actions.follow")
 
 local M = {}
 M.name = "owner_words"
@@ -224,6 +232,15 @@ end
 
 -- ------------------------------------------------------------------ разбор
 
+--- Слова tokens[from..to] — только хвосты и наполнители (пусто — тоже можно).
+local function only_tails(tokens, from, to)
+  for i = from, to do
+    local w = tokens[i]
+    if not (M.STOP_TAILS[w] or FILLERS[w]) then return false end
+  end
+  return true
+end
+
 --- Что за слово: "stop" | "come" | "status" | "resume" | "unguard" | nil. tokens — после снятия адреса.
 function M.classify(tokens)
   if #tokens == 0 then return nil end
@@ -245,8 +262,9 @@ function M.classify(tokens)
   if seen and not other then return "stop" end
   for _, ph in ipairs(stops) do
     if not (#ph == 1 and strong[ph[1]]) and #bare <= M.SHORT_MAX then
-      if prefix_matches(tokens, ph) then return "stop" end
-      if suffix_matches(tokens, ph) then
+      -- остаток фразы только из слов-хвостов: «отмена, ставь печи» — поручение, а не стоп
+      if prefix_matches(tokens, ph) and only_tails(tokens, #ph + 1, #tokens) then return "stop" end
+      if suffix_matches(tokens, ph) and only_tails(tokens, 1, #tokens - #ph) then
         local before = tokens[#tokens - #ph]
         if before == nil or not NEGATIONS[before] then return "stop" end
       end
@@ -266,53 +284,152 @@ function M.hold_of(id)
   return holds()[id]
 end
 
---- Стоит ли hold у помощника (та же проверка, что jobs.held): для рефлексов, которые действуют сами.
-function M.held(id)
-  return jobs.held(id) ~= nil
+--- Не убранные помощники (живые и мёртвые): слово хозяина слышат и мёртвые, hold переживает возрождение.
+local function listed_ids()
+  local out = {}
+  for _, id in ipairs(registry.ids()) do
+    local rec = registry.get(id)
+    if rec ~= nil and rec.state ~= "removed" then out[#out + 1] = id end
+  end
+  return out
 end
 
-local function set_hold(id, kind, seq)
-  holds()[id] = { kind = kind, tick = game.tick, seq = seq }
+local function set_hold(id, kind, seq, named, by)
+  holds()[id] = { kind = kind, tick = game.tick, seq = seq, named = named and true or false, by = by or "chat" }
+  return holds()[id]
 end
 
--- ------------------------------------------------------------------ действия
+--- Снять hold и отменить задачу follow, поставленную словом «иди ко мне» (если она ещё идёт).
+--- Hold снимается до отмены: оборвавшийся из-за отмены follow не считается провалом «иди ко мне».
+local function release_hold(id, entity)
+  local hold = holds()[id]
+  if hold == nil then return false end
+  holds()[id] = nil
+  if hold.kind == "come" and hold.job ~= nil then
+    pcall(jobs.op_cancel, { job = hold.job }, { helper_id = id, entity = entity })
+  end
+  return true
+end
+M.release = release_hold
+
+-- ------------------------------------------------------------------ тексты
 
 local ACTION_RU = {
   walk = "иду", approach = "подхожу", follow = "иду рядом", mine = "добываю", craft = "кручу крафт",
   insert = "кладу в ящик", extract = "беру из ящика", collect = "собираю", pickup = "подбираю",
   place = "ставлю", rotate = "поворачиваю", set_recipe = "меняю рецепт", build_blueprint = "строю по чертежу",
-  build_ghosts = "строю по призракам", deconstruct = "разбираю", plan_mining = "размечаю добычу",
-  plan_belt = "прокладываю ленту", wait = "жду", get_items = "достаю предметы", plan = "выполняю план",
+  build_ghosts = "строю по призракам", build_layout = "строю блок", deconstruct = "разбираю",
+  plan_mining = "размечаю добычу", plan_belt = "прокладываю ленту", wait = "жду", get_items = "достаю предметы",
+  plan = "выполняю план", connect_entities = "соединяю постройки", equip = "одеваюсь",
+  armor_grid = "меняю модули брони",
 }
+
+-- причины, которые хозяин видит в чате (никаких кодов)
+local REASON_RU = {
+  owner_no_body = "тебя нет на карте", no_player = "тебя нет на карте",
+  other_surface = "ты на другой планете", not_reachable = "ты на другой планете",
+  no_path = "не нахожу дорогу", path_failed = "не нахожу дорогу", dead = "я сейчас не в игре",
+  stuck = "застрял по дороге",
+}
+local function reason_ru(code)
+  return REASON_RU[code] or "не получилось"
+end
+
+-- код ошибки follow -> причина come_failed (остальное — как есть)
+local COME_REASON = {
+  no_player = "owner_no_body", not_reachable = "other_surface", path_failed = "no_path", no_helper = "dead",
+}
+
+local PHASE_RU = {
+  watch = "Охраняю область.",
+  evac = "Прячу постройки от врагов.",
+  retreat = "Отхожу от врагов, постройки у меня в карманах.",
+  restore = "Ставлю постройки обратно.",
+}
+local WAITING_RU = {
+  owner_hold = "Жду твоего слова.", build_denied = "Строить запрещено в настройках мода.",
+  fleeing = "Сначала уйду от врагов.", dead = "Сначала вернусь после смерти.",
+}
+
+--- evacuate.summary(id) или nil (охраны нет или модуль её не отдаёт).
+local function evac_summary(id)
+  local ok, sum = pcall(evacuate.summary, id)
+  if ok and type(sum) == "table" then return sum end
+  return nil
+end
+
+local function evac_text(sum)
+  local t
+  if sum.phase == "away" then
+    t = "Держу постройки в карманах"
+    if type(sum.held) == "number" and sum.held > 0 then t = t .. " (" .. math.floor(sum.held) .. ")" end
+    t = t .. ", жду возврата."
+  else
+    t = PHASE_RU[sum.phase] or "Охраняю область."
+  end
+  if sum.waiting ~= nil and WAITING_RU[sum.waiting] then t = t .. " " .. WAITING_RU[sum.waiting] end
+  if sum.blind then t = t .. " Часть области мне не видна." end
+  return t
+end
 
 local function say(id, entity, text)
   pcall(ops.say, { text = text }, { helper_id = id, entity = entity })
 end
 
---- Ответ на «что делаешь»: только чтение состояния мода.
+--- Сказать в чат от первого тела списка, у которого есть тело, иначе от первого (мёртвый говорит тоже).
+local function speak(ids, text)
+  if text == nil or text == "" or #ids == 0 then return end
+  for _, id in ipairs(ids) do
+    local _, e = registry.alive(id)
+    if e ~= nil then say(id, e, text) return end
+  end
+  say(ids[1], nil, text)
+end
+
+local function names_of(ids)
+  local out = {}
+  for i, id in ipairs(ids) do out[i] = nameplate.display_name(id) end
+  return table.concat(out, ", ")
+end
+
+--- Ответ на «что делаешь»: только то, что знает мод (задача тела, hold, отступление, охрана).
+--- Поручений и пакетов сервера мод не знает, поэтому «свободен» не говорит никогда: nil — сказать нечего.
 function M.status_text(id)
   local hold = holds()[id]
   local t = jobs.active(id)
   local queued = jobs.queue_len(id)
   local parts = {}
-  if t ~= nil then
-    local s = ACTION_RU[t["do"]] or tostring(t["do"])
+  local own_follow = t ~= nil and t.req == "owner_words"
+  if hold ~= nil then
+    if hold.kind == "stop" then
+      parts[#parts + 1] = "Стою по твоему слову."
+    elseif hold.failed ~= nil then
+      parts[#parts + 1] = "Не смог подойти (" .. reason_ru(hold.failed) .. "), стою."
+    elseif own_follow then
+      parts[#parts + 1] = "Иду за тобой по твоему слову."
+    else
+      -- срок слежки «иди ко мне» вышел: тело стоит и ждёт слова
+      parts[#parts + 1] = "Стою по твоему слову «иди ко мне»."
+    end
+  end
+  if t ~= nil and not (hold ~= nil and own_follow) then
+    local s = ACTION_RU[t["do"]] or "выполняю задачу"
     local p = t.progress
     if t["do"] == "plan" and type(p) == "table" and type(p.step) == "number" and type(p.steps) == "number" then
       -- у плана — номер шага и что делает этот шаг
       s = s .. ", шаг " .. tostring(math.floor(p.step)) .. " из " .. tostring(math.floor(p.steps))
-      if type(p["do"]) == "string" then s = s .. ": " .. (ACTION_RU[p["do"]] or p["do"]) end
+      if type(p["do"]) == "string" and ACTION_RU[p["do"]] then s = s .. ": " .. ACTION_RU[p["do"]] end
     elseif type(p) == "table" and type(p.done) == "number" and type(p.total) == "number" then
       s = s .. " (" .. tostring(math.floor(p.done)) .. "/" .. tostring(math.floor(p.total)) .. ")"
     end
     parts[#parts + 1] = "Сейчас: " .. s .. "."
-  elseif hold ~= nil then
-    parts[#parts + 1] = "Стою по твоему слову."
-  else
-    parts[#parts + 1] = "Сейчас свободен."
   end
   if queued > 0 then parts[#parts + 1] = "В очереди ещё " .. queued .. "." end
-  if hold ~= nil and t ~= nil then parts[#parts + 1] = "Новые задачи не беру, пока не скажешь продолжать." end
+  local rs = storage.reflex_state and storage.reflex_state[id]
+  if type(rs) == "table" and rs.flee ~= nil then parts[#parts + 1] = "Отступаю от врага." end
+  local sum = evac_summary(id)
+  if sum ~= nil then parts[#parts + 1] = evac_text(sum) end
+  if #parts == 0 then return nil end
   return table.concat(parts, " ")
 end
 
@@ -348,54 +465,178 @@ local function drop_resume(id)
   if type(st) == "table" then st.resume = nil end -- возврат после отступления больше не нужен
 end
 
---- Стоп или «иди сюда». Возвращает nil или код ошибки, если follow к хозяину не встал.
-local function do_stop(id, entity, kind, seq)
-  jobs.fail_all(id, "cancelled", "stopped by owner", entity)
-  cancel_crafting(id, entity)
+-- ------------------------------------------------------------------ стоп и «иди сюда»
+
+--- Достижим ли хозяин для «иди ко мне»: nil или причина (owner_no_body │ other_surface │ dead).
+local function come_blocker(entity)
+  if entity == nil then return "dead" end
+  local p = owner.present()
+  if p == nil then return "owner_no_body" end
+  local ok, same = pcall(function() return p.physical_surface.index == entity.surface.index end)
+  if ok and not same then return "other_surface" end
+  return nil
+end
+
+--- Стоп или «иди сюда» одному помощнику. entity — nil у мёртвого. Возвращает nil или причину, по которой
+--- follow к хозяину не встал (hold при этом всё равно стоит и помнит причину в `failed`).
+local function do_stop(id, entity, kind, seq, named, by)
+  pcall(jobs.fail_all, id, "cancelled", "stopped by owner", entity)
+  if entity ~= nil then cancel_crafting(id, entity) end
   drop_resume(id)
   -- старый hold снимается до follow: новое слово хозяина заменяет прежнее, а hold закрыл бы и follow
   holds()[id] = nil
-  local failed
+  local failed, job
   if kind == "come" then
-    local ok, res = pcall(jobs.op_act,
-      { ["do"] = "follow", args = { distance = M.COME_DISTANCE, duration_s = M.COME_DURATION_S } },
-      { helper_id = id, request_id = "owner_words", entity = entity })
-    if not ok then failed = (err.normalize(res)) end
+    failed = come_blocker(entity)
+    if failed == nil then
+      local ok, res = pcall(jobs.op_act,
+        { ["do"] = "follow", args = { distance = M.COME_DISTANCE, duration_s = M.COME_DURATION_S } },
+        { helper_id = id, request_id = "owner_words", entity = entity })
+      if ok and type(res) == "table" then
+        job = res.job
+      else
+        local code = err.normalize(res)
+        failed = COME_REASON[code] or code
+      end
+    end
   end
-  set_hold(id, kind, seq)
+  local hold = set_hold(id, kind, seq, named, by)
+  hold.job = job
+  hold.failed = failed
   return failed
+end
+
+--- Стоп или «иди сюда» списку помощников: общий ответ одной строкой, громкие события.
+--- named — слово сказано по имени (hold запомнит), by — "chat" │ "panel". Возвращает список тех, кому поставлен hold.
+local function run_stop(targets, kind, seq, named, by)
+  local done, ok_ids, bad = {}, {}, {}
+  for _, id in ipairs(targets) do
+    local rec = registry.get(id)
+    if rec ~= nil and rec.state ~= "removed" then
+      local _, entity = registry.alive(id)
+      done[#done + 1] = id
+      local failed = do_stop(id, entity, kind, seq, named, by)
+      if failed ~= nil then
+        bad[#bad + 1] = { id = id, code = failed }
+        events.emit(id, "come_failed", { reason = failed, said = true }, { loud = true })
+      else
+        ok_ids[#ok_ids + 1] = id
+      end
+    end
+  end
+  if #done == 0 then return done end
+  local lines = {}
+  if #ok_ids > 0 then
+    if kind == "stop" then
+      lines[#lines + 1] = #ok_ids == 1 and "Стою." or ("Стоят: " .. names_of(ok_ids) .. ".")
+    else
+      lines[#lines + 1] = #ok_ids == 1 and "Иду." or ("Идут к тебе: " .. names_of(ok_ids) .. ".")
+    end
+  end
+  local seen = {}
+  for _, b in ipairs(bad) do
+    if not seen[b.code] then
+      seen[b.code] = true
+      local ids = {}
+      for _, x in ipairs(bad) do if x.code == b.code then ids[#ids + 1] = x.id end end
+      if #ids == 1 and #done == 1 then
+        lines[#lines + 1] = "Не могу подойти: " .. reason_ru(b.code) .. ". Стою."
+      else
+        lines[#lines + 1] = "Не могут подойти (" .. names_of(ids) .. "): " .. reason_ru(b.code) .. ". Стоят."
+      end
+    end
+  end
+  speak(done, table.concat(lines, " "))
+  local failed_ids = {}
+  for _, b in ipairs(bad) do failed_ids[#failed_ids + 1] = b.id end
+  events.emit(nil, "owner_stop",
+    { kind = kind, seq = seq, helpers = done, follow_failed = #failed_ids > 0 and failed_ids or nil,
+      by = by, named = named and true or false },
+    { loud = true })
+  return done
+end
+
+--- Снять hold (и «иди ко мне») у списка помощников. Возвращает список тех, у кого hold стоял.
+local function run_resume(targets, seq, by)
+  local done, kinds = {}, {}
+  for _, id in ipairs(targets) do
+    local hold = holds()[id]
+    local rec = registry.get(id)
+    if hold ~= nil and rec ~= nil and rec.state ~= "removed" then
+      local _, entity = registry.alive(id)
+      release_hold(id, entity)
+      done[#done + 1] = id
+      kinds[hold.kind] = true
+    end
+  end
+  if #done == 0 then return done end
+  local text
+  if #done == 1 then
+    text = kinds.come and "Больше не иду за тобой. Жду задания." or "Стоп снят. Жду задания."
+  else
+    text = "Снял стоп: " .. names_of(done) .. ". Жду задания."
+  end
+  speak(done, text)
+  events.emit(nil, "owner_resume", { seq = seq, helpers = done, by = by }, { loud = true })
+  return done
+end
+
+--- Кнопка окна «Все стоп»: прямой путь, без разбора слов. seq — номер события owner_panel.
+function M.panel_stop(seq)
+  return run_stop(listed_ids(), "stop", seq, false, "panel")
+end
+
+--- Кнопка окна «Продолжайте»: снять hold у всех, у кого он стоит.
+function M.panel_resume(seq)
+  return run_resume(listed_ids(), seq, "panel")
+end
+
+--- Сколько помощников можно остановить (не убранных) и у скольких стоит hold: для надписей окна.
+function M.stoppable()
+  return #listed_ids()
+end
+function M.held_count()
+  local n = 0
+  for id in pairs(holds()) do
+    local rec = registry.get(id)
+    if rec ~= nil and rec.state ~= "removed" then n = n + 1 end
+  end
+  return n
 end
 
 -- ------------------------------------------------------------------ вызов из чата
 
--- рефлекс evacuate грузится после ядра (control.lua): берётся при первом слове
-local function evacuate() return require("scripts.reflexes.evacuate") end
-
 --- «Не охраняй»: снять охрану, как кнопка «Снять охрану» окна хозяина.
 local function do_unguard(id, entity)
-  local res, code = evacuate().owner_unguard(id, entity)
+  local res, code = evacuate.owner_unguard(id, entity)
   if res == "removed" then
     say(id, entity, "Охрану снял.")
   elseif res == "later" then
     say(id, entity, "Сниму охрану, когда поставлю разобранное обратно.")
   elseif res == nil then
-    say(id, entity, "Не могу снять охрану (" .. tostring(code) .. ").")
+    say(id, entity, "Не могу снять охрану: " .. reason_ru(code) .. ".")
   end
 end
 
-local function alive_ids()
-  local out = {}
-  for _, id in ipairs(registry.ids("alive")) do
-    if registry.alive(id) then out[#out + 1] = id end
+--- Ответ на «что делаешь» всем адресатам одной строкой (nil — модулю сказать нечего).
+local function status_reply(targets)
+  local lines = {}
+  for _, id in ipairs(targets) do
+    local text = M.status_text(id)
+    if text ~= nil then lines[#lines + 1] = { id = id, text = text } end
   end
-  return out
+  if #lines == 0 then return nil, nil end
+  if #lines == 1 then return lines[1].text, lines[1].id end
+  local parts = {}
+  for _, l in ipairs(lines) do parts[#parts + 1] = nameplate.display_name(l.id) .. ": " .. l.text end
+  return table.concat(parts, " "), lines[1].id
 end
 
 --- Хук events.on_console_chat (только для сообщений хозяина). data — поля будущего player_said.
 --- Возвращает (дополнительные поля player_said, after(seq)) или nil, если слова нет.
 function M.on_owner_chat(data)
   if not enabled() then return nil end
-  local ids = alive_ids()
+  local ids = listed_ids()
   if #ids == 0 then return nil end
   local tokens, named = strip_addresses(M.tokens(data.text), ids)
   local kind = M.classify(tokens)
@@ -411,46 +652,45 @@ function M.on_owner_chat(data)
     for _, id in ipairs(targets) do if holds()[id] ~= nil then held[#held + 1] = id end end
     targets = held
   elseif kind == "unguard" then
-    -- по имени — охрана адресата, чья бы ни была; без имени — только охраны, что ставил хозяин
-    local guarded = {}
-    for _, id in ipairs(targets) do
-      local ok = next(named) ~= nil and evacuate().guarding(id) or evacuate().owner_guarded(id)
-      if ok then guarded[#guarded + 1] = id end
+    -- охрану снимают только живые тела; «что делаешь» слышат все (мёртвый тоже знает свой hold)
+    local live = {}
+    for _, id in ipairs(targets) do if registry.alive(id) then live[#live + 1] = id end end
+    targets = live
+    do
+      -- по имени — охрана адресата, чья бы ни была; без имени — только охраны, что ставил хозяин
+      local guarded = {}
+      for _, id in ipairs(targets) do
+        local ok = next(named) ~= nil and evacuate.guarding(id) or evacuate.owner_guarded(id)
+        if ok then guarded[#guarded + 1] = id end
+      end
+      targets = guarded
     end
-    targets = guarded
   end
   if #targets == 0 then return nil end
+  local by_name = next(named) ~= nil
   local extra = { auto_reply = true, word = { kind = kind, helpers = targets } }
+  local status_text, status_from
+  if kind == "status" then
+    -- отвечает голос по сведениям сервера; мод говорит, только если знает задачу или hold
+    extra.auto_reply = nil
+    status_text, status_from = status_reply(targets)
+    extra.mod_said = status_text
+  end
   local function after(seq)
-    local done, follow_failed = {}, {}
-    for _, id in ipairs(targets) do
-      local _, entity = registry.alive(id)
-      if entity ~= nil then
-        done[#done + 1] = id
-        if kind == "stop" or kind == "come" then
-          local failed = do_stop(id, entity, kind, seq)
-          if failed ~= nil then
-            follow_failed[#follow_failed + 1] = id
-            say(id, entity, "Не могу подойти (" .. failed .. "). Стою.")
-          else
-            say(id, entity, kind == "stop" and "Стою." or "Иду.")
-          end
-        elseif kind == "status" then
-          say(id, entity, M.status_text(id))
-        elseif kind == "resume" then
-          holds()[id] = nil
-          say(id, entity, "Продолжаю.")
-        elseif kind == "unguard" then
-          do_unguard(id, entity)
-        end
-      end
-    end
     if kind == "stop" or kind == "come" then
-      events.emit(nil, "owner_stop",
-        { kind = kind, seq = seq, helpers = done, follow_failed = follow_failed[1] ~= nil and follow_failed or nil },
-        { loud = true })
+      run_stop(targets, kind, seq, by_name, "chat")
+    elseif kind == "status" then
+      if status_text ~= nil then
+        local _, entity = registry.alive(status_from)
+        say(status_from, entity, status_text)
+      end
     elseif kind == "resume" then
-      events.emit(nil, "owner_resume", { seq = seq, helpers = done }, { loud = true })
+      run_resume(targets, seq, "chat")
+    elseif kind == "unguard" then
+      for _, id in ipairs(targets) do
+        local _, entity = registry.alive(id)
+        if entity ~= nil then do_unguard(id, entity) end
+      end
     end
   end
   return extra, after
@@ -472,12 +712,7 @@ end
 --- Кому сообщение хозяина адресовано по имени: набор id (пустой — без имени). Смотрятся все не
 --- удалённые помощники, чтобы приказ мёртвому h2 не взял h1.
 local function named_in(text)
-  local ids = {}
-  for _, id in ipairs(registry.ids()) do
-    local rec = registry.get(id)
-    if rec ~= nil and rec.state ~= "removed" then ids[#ids + 1] = id end
-  end
-  local _, named = strip_addresses(M.tokens(text), ids)
+  local _, named = strip_addresses(M.tokens(text), listed_ids())
   return named
 end
 
@@ -487,9 +722,11 @@ end
 ---   - новее hold;
 ---   - не разобран модом как слово (без auto_reply/word: «стоп», «что делаешь», «продолжай»);
 ---   - не адресован по имени другому помощнику;
+---   - если hold поставлен этому помощнику по имени («Claude2, стоп») — называет его по имени;
 ---   - ещё не снимал hold у этого помощника (пара seq+помощник — одно снятие: сообщение без имени
 ---     снимает hold у каждого помощника по разу).
---- Поручение ли это сообщение — решает агент по своим правилам; мод проверяет только условия выше.
+--- Снятие отменяет и задачу «иди ко мне». Поручение ли это сообщение — решает агент по своим правилам;
+--- мод проверяет только условия выше.
 function M.op_owner_hold(args, ctx)
   local a = schema.validate(HOLD_SCHEMA, args)
   local all = holds()
@@ -521,13 +758,16 @@ function M.op_owner_hold(args, ctx)
   if next(named) ~= nil and not named[id] then
     err.raise("bad_args", "args.seq: the owner addressed this message to another helper")
   end
+  if hold.named == true and not named[id] then
+    err.raise("bad_args", "args.seq: the hold was set for this helper by name; only a message naming it lifts it")
+  end
   local u = used()
   if type(u[a.seq]) == "table" and u[a.seq][id] then
     err.raise("bad_args", "args.seq: this message of the owner already lifted this helper's hold")
   end
   if type(u[a.seq]) ~= "table" then u[a.seq] = {} end
   u[a.seq][id] = true
-  all[id] = nil
+  release_hold(id, ctx.entity)
   -- забываются только пары, чей seq меньше seq самого старого действующего hold: такой seq не новее
   -- ни одного действующего hold и ни одного будущего, так что снова снять им hold нельзя и без памяти
   local oldest
@@ -543,6 +783,48 @@ end
 
 M.ops = { owner_hold = M.op_owner_hold }
 
+-- ------------------------------------------------------------------ раз в секунду
+
+--- «Иди ко мне» оборвалось не по сроку и не по отмене (хозяин мёртв, ушёл на другую планету, дороги нет):
+--- hold помнит причину, хозяин слышит об этом, голос получает come_failed.
+local function watch_come()
+  local pending, min_seq = {}, nil
+  for id, h in pairs(holds()) do
+    if h.kind == "come" and h.job ~= nil and h.failed == nil then
+      pending[h.job] = id
+      if min_seq == nil or (h.seq or 0) < min_seq then min_seq = h.seq or 0 end
+    end
+  end
+  if next(pending) == nil then
+    storage.owner_come_cursor = events.last_seq()
+    return
+  end
+  local cursor = storage.owner_come_cursor
+  -- до hold смотреть незачем; дальше курсор идёт вперёд, и за секунду с сотнями событий провал не теряется
+  if cursor == nil or cursor < min_seq - 1 then cursor = math.max(0, min_seq - 1) end
+  local list, seq_ret = events.query(cursor, nil, 200)
+  storage.owner_come_cursor = seq_ret or cursor
+  for _, ev in ipairs(list) do
+    local d = ev.kind == "job_failed" and type(ev.data) == "table" and ev.data or nil
+    local id = d ~= nil and pending[d.job] or nil
+    if id ~= nil and ev.helper == id and d.code ~= "cancelled" then
+      pending[d.job] = nil
+      local hold = holds()[id]
+      if hold ~= nil and hold.job == d.job then
+        local reason = COME_REASON[d.code] or tostring(d.code or "failed")
+        hold.failed = reason
+        local _, entity = registry.alive(id)
+        -- неудачу пути follow уже сказал сам (actions/follow.lua SAY_FAILED): вторая строка не нужна
+        local said = follow.SAY_FAILED[d.code] ~= nil
+        -- о смерти хозяину говорит death.lua
+        if reason == "dead" then said = true end
+        if not said then say(id, entity, "Не могу идти за тобой: " .. reason_ru(reason) .. ". Стою.") end
+        events.emit(id, "come_failed", { reason = reason, said = true, follow_job = d.job }, { loud = true })
+      end
+    end
+  end
+end
+
 -- Раз в секунду: hold убранного помощника снимается, чтобы его не получил новый помощник с тем же id.
 -- Смерть hold не снимает: возрождённый помощник по-прежнему ждёт слова хозяина.
 M.on_nth = {
@@ -551,6 +833,7 @@ M.on_nth = {
       local rec = registry.get(id)
       if rec == nil or rec.state == "removed" then holds()[id] = nil end
     end
+    watch_come()
   end,
 }
 

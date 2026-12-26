@@ -84,4 +84,25 @@ function M.visible(helper_id, surface, pos, force)
   return M.viewer(helper_id, surface, force)(pos)
 end
 
+--- Доля области {left_top, right_bottom} в видимом помощнику (0..1): по точке на каждый чанк, что
+--- задевает область, — середина той части чанка, что в области. Пустая область — 1.
+function M.share(helper_id, surface, area, force)
+  local lt, rb = area.left_top, area.right_bottom
+  local x0, y0 = floor(lt.x / 32), floor(lt.y / 32)
+  local x1 = math.max(x0, floor((rb.x - 1e-6) / 32))
+  local y1 = math.max(y0, floor((rb.y - 1e-6) / 32))
+  local view = M.viewer(helper_id, surface, force)
+  local total, seen = 0, 0
+  for cx = x0, x1 do
+    for cy = y0, y1 do
+      local px = (math.max(cx * 32, lt.x) + math.min(cx * 32 + 32, rb.x)) / 2
+      local py = (math.max(cy * 32, lt.y) + math.min(cy * 32 + 32, rb.y)) / 2
+      total = total + 1
+      if view({ x = px, y = py }) then seen = seen + 1 end
+    end
+  end
+  if total == 0 then return 1 end
+  return seen / total
+end
+
 return M

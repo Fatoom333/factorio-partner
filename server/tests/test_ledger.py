@@ -397,6 +397,14 @@ async def test_cancel_all_stops_the_waiting_packages(core, fake, body):
     assert status(core, first["id"])["paused_reason"] == "cancelled"
     assert "package_paused" in await notices(core, SKEY)
     await core.op_ledger("h1", SKEY, "cancel", id=first["id"])
+    # the owner stopped it: the strategist brings it back only on his new order
+    e = await refused(core.op_ledger("h1", SKEY, "resume", id=second["id"]))
+    assert e.code == "bad_args" and "остановил хозяин" in e.text
+    fake.mod.tick += 60
+    said = fake.mod.emit("player_said", {"player": "Owner", "owner": True, "text": "строй печи дальше"},
+                         helper=None)
+    o = (await core.op_order("h1", VKEY, said["seq"], "строй печи дальше", "large"))["order"]
+    await core.op_inbox("h1", SKEY, ack=[o["id"]])
     await core.op_ledger("h1", SKEY, "resume", id=second["id"])
     await core.packages.step()
     assert len(body.acts) == 2 and status(core, second["id"])["status"] == "running"
