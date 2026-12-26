@@ -137,7 +137,7 @@ def check_node(n, level, depth, nodes, positions):
     need(isinstance(recipe, dict) and isinstance(recipe.get("name"), str) and recipe["name"],
          f"{name}.recipe.name: {short_of(recipe)}")
     need(isinstance(recipe.get("hand"), bool), f"{name}.recipe.hand: {recipe.get('hand')!r}")
-    need(isinstance(recipe.get("category"), str), f"{name}.recipe.category: {recipe.get('category')!r}")
+    need(isinstance(recipe.get("categories"), list), f"{name}.recipe.categories: {recipe.get('categories')!r}")
     need(is_int(recipe.get("yield")) and recipe["yield"] >= 1, f"{name}.recipe.yield: {recipe.get('yield')!r}")
     need(is_int(recipe.get("crafts")) and recipe["crafts"] == math.ceil(n["short"] / recipe["yield"]),
          f"{name}: crafts={recipe.get('crafts')!r}, а ceil(short / yield) = ceil({n['short']} / {recipe['yield']})")

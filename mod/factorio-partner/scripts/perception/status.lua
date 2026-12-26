@@ -74,11 +74,6 @@ local function recipe_name(e)
   return nil
 end
 
--- Входной инвентарь машины по типу сущности (имя набора — из defines.inventory).
-local INPUT_INV = {
-  ["assembling-machine"] = "assembling_machine_input", furnace = "furnace_source",
-  ["rocket-silo"] = "rocket_silo_input",
-}
 M.MISSING_SAMPLE = 8 -- сколько машин группы проверяется на нехватку ингредиентов
 
 -- Ингредиенты рецепта машины: список {type, name, amount} или nil. Рецепт — текущий, а у печи без сырья
@@ -104,18 +99,8 @@ end
 
 -- Сколько жидкости с таким именем лежит в ящиках жидкости машины (0, если не читается).
 local function fluid_have(e, fname)
-  local fb = prop(e, "fluidbox")
-  if fb == nil then return 0 end
-  local ok, n = pcall(function() return #fb end)
-  if not ok or type(n) ~= "number" then return 0 end
-  local have = 0
-  for i = 1, n do
-    local okf, f = pcall(function() return fb[i] end)
-    if okf and type(f) == "table" and f.name == fname and type(f.amount) == "number" then
-      have = have + f.amount
-    end
-  end
-  return have
+  local ok, n = pcall(function() return e.get_fluid_count(fname) end)
+  return ok and type(n) == "number" and n or 0
 end
 
 -- Что есть в машине из ингредиентов рецепта: { {name, type, have, need}, ... } или nil, если рецепта
@@ -123,8 +108,7 @@ end
 local function ingredient_levels(e)
   local ingr = recipe_ingredients(e)
   if ingr == nil then return nil end
-  local key = INPUT_INV[prop(e, "type")] or "assembling_machine_input"
-  local okv, inv = pcall(function() return e.get_inventory(defines.inventory[key]) end)
+  local okv, inv = pcall(function() return e.get_inventory(defines.inventory.crafter_input) end)
   if not okv then inv = nil end
   local items
   local out = {}

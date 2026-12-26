@@ -33,10 +33,16 @@ local function machine(name, x, y, status, recipe, o)
   end
   if o.prev then fields.previous_recipe = { name = o.prev }; fields.get_recipe = function() return nil end end
   if o.inv then
-    local key = o.inv_key or "assembling_machine_input"
+    local key = o.inv_key or "crafter_input"
     fields.inventories = { [defines.inventory[key]] = S.inventory{ size = 6, contents = o.inv } }
   end
-  if o.fluids then fields.fluidbox = o.fluids end
+  if o.fluids then
+    fields.get_fluid_count = function(n)
+      local have = 0
+      for _, f in pairs(o.fluids) do if f.name == n then have = have + f.amount end end
+      return have
+    end
+  end
   return S.nauvis.create_entity{
     name = name, position = { x = x, y = y }, force = o.force or "player", raise_built = true, fields = fields,
   }
@@ -165,7 +171,7 @@ S.suite("perception_status", {
       machine("assembling-machine-1", 10, 0, "fluid_ingredient_shortage", "sulfuric-acid",
         { ingredients = acid, inv = { sulfur = 3 }, fluids = { { name = "water", amount = 10 } } })
       S.add_prototype("recipe", { name = "iron-plate", ingredients = { { type = "item", name = "iron-ore", amount = 1 } } })
-      machine("stone-furnace", 14, 0, "no_ingredients", nil, { prev = "iron-plate", inv = {}, inv_key = "furnace_source" })
+      machine("stone-furnace", 14, 0, "no_ingredients", nil, { prev = "iron-plate", inv = {}, inv_key = "crafter_input" })
       machine("assembling-machine-1", 18, 0, "no_ingredients", "iron-gear-wheel",
         { ingredients = { { type = "item", name = "iron-plate", amount = 2 } }, inv = { ["iron-plate"] = 9 } })
       machine("assembling-machine-1", 22, 0, "no_ingredients")

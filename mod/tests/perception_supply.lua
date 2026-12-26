@@ -13,8 +13,8 @@ do
   G.eq(d.surface, "nauvis")
   local t = d.tree
   G.eq({ t.name, t.kind, t.need, t.have, t.short }, { "widget", "item", 2, 0, 2 })
-  G.eq({ t.recipe.name, t.recipe.hand, t.recipe.category, t.recipe.yield, t.recipe.crafts, t.recipe.time },
-       { "widget", true, "crafting", 1, 2, 4 })
+  G.eq({ t.recipe.name, t.recipe.hand, t.recipe.categories, t.recipe.yield, t.recipe.crafts, t.recipe.time },
+       { "widget", true, { "crafting" }, 1, 2, 4 })
   local board, gear = t.recipe.ingredients[1], t.recipe.ingredients[2]
   G.eq({ gear.name, gear.need, gear.have, gear.short }, { "gear", 10, 4, 6 }, "5 × 2 крафта, 4 в карманах")
   G.eq({ board.name, board.need, board.have, board.short }, { "board", 6, 0, 6 })
@@ -90,7 +90,7 @@ do
   local plate = gear.recipe.ingredients[1]
   G.eq({ plate.need, plate.short }, { 20, 20 })
   G.eq(plate.recipe.hand, false, "категория машины — руками нельзя")
-  G.eq(plate.recipe.category, "smelting")
+  G.eq(plate.recipe.categories, { "smelting" })
   local p = plate.producers
   G.eq(p.count, 3, "ближайшая группа: две печи с рецептом и печь с последним рецептом; чужая и rare — нет")
   G.eq(p.names, { smelter = 3 })
@@ -283,11 +283,11 @@ do
   local ex = S._internal.expected
   G.eq(ex({ amount = 3 }), 3)
   G.eq(ex({ amount_min = 1, amount_max = 4 }), 2.5)
-  G.eq(ex({ amount = 5, probability = 0.5 }), 2.5)
+  G.eq(ex({ amount = 5, independent_probability = 0.5 }), 2.5)
   G.eq(ex({ amount = 1, extra_count_fraction = 0.5 }), 1.5)
   -- основной продукт задан прототипом; 5 × 0.5 = 2.5 → yield 2
   U.recipe(w, "sift", { rock = 3 }, { main = { type = "item", name = "dust" }, products = {
-    { type = "item", name = "dust", amount = 5, probability = 0.5 },
+    { type = "item", name = "dust", amount = 5, independent_probability = 0.5 },
     { type = "item", name = "ore", amount = 1 } } })
   local d = U.supply({ item = "dust", count = 5 }, ctx)
   G.eq({ d.tree.recipe.name, d.tree.recipe.yield, d.tree.recipe.crafts }, { "sift", 2, 3 })
@@ -302,7 +302,7 @@ do
   G.eq({ d.tree.note, d.tree.producers }, { "no_recipe" })
   w.force.recipes["study"] = nil
   -- редкий продукт: ожидание меньше 1 → yield 1
-  U.recipe(w, "pan", { rock = 1 }, { products = { { type = "item", name = "mystery", amount = 1, probability = 0.1 } } })
+  U.recipe(w, "pan", { rock = 1 }, { products = { { type = "item", name = "mystery", amount = 1, independent_probability = 0.1 } } })
   d = U.supply({ item = "mystery", count = 2 }, ctx)
   G.eq({ d.tree.recipe.yield, d.tree.recipe.crafts }, { 1, 2 })
   -- несколько продуктов без основного — рецепт не выбирается

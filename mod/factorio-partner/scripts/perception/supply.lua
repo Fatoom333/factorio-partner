@@ -15,7 +15,7 @@
 --     несколькими продуктами без основного не выбирается ни для одного из них;
 --   * скрытые рецепты (`hidden`) не рассматриваются — как в операции `recipes`;
 --   * `yield` — ожидаемое количество основного продукта за один крафт: amount или среднее
---     amount_min/amount_max, умноженное на probability, плюс extra_count_fraction, минус то же
+--     amount_min/amount_max, умноженное на вероятность, плюс extra_count_fraction, минус то же
 --     имя среди ингредиентов (катализатор); округляется вниз, но не меньше 1. Рецепт, который
 --     предмета не прибавляет (выход ≤ расход), не выбирается;
 --   * `time` — секунды на все `crafts` при скорости крафта 1 (energy × crafts);
@@ -31,6 +31,7 @@ local C = require("scripts.perception.state").common
 local find = require("scripts.perception.find")
 local resources = require("scripts.perception.resources")
 local hand_recipes = require("scripts.perception.recipes")
+local recipe_lib = require("scripts.lib.recipe")
 
 local F = find.lib
 local prop, call0, name_of = F.prop, F.call0, F.name_of
@@ -93,9 +94,8 @@ local function expected(p)
   if type(amount) ~= "number" then
     amount = ((tonumber(p.amount_min) or 0) + (tonumber(p.amount_max) or 0)) / 2
   end
-  local probability = type(p.probability) == "number" and p.probability or 1
   local extra = type(p.extra_count_fraction) == "number" and p.extra_count_fraction or 0
-  return amount * probability + extra
+  return amount * recipe_lib.chance(p) + extra
 end
 
 local function main_product(recipe, products)
@@ -109,13 +109,13 @@ local function main_product(recipe, products)
   return nil
 end
 
--- Можно ли сделать рецепт руками: категория — среди категорий крафта тела, жидкостей нет ни в
+-- Можно ли сделать рецепт руками: одна из категорий — среди категорий крафта тела, жидкостей нет ни в
 -- ингредиентах, ни в продуктах. Общее с операцией `lookup` (её поле `hand` — «как у supply»).
-local function hand_of(category, fluids, hand_cats)
-  return (not fluids) and category ~= nil and hand_cats[category] == true
+local function hand_of(categories, fluids, hand_cats)
+  return (not fluids) and recipe_lib.any(categories, hand_cats)
 end
 
--- → {[kind/name] = {info, ...}}: info = {name, enabled, category, energy, ingredients, yield, hand}
+-- → {[kind/name] = {info, ...}}: info = {name, enabled, categories, energy, ingredients, yield, hand}
 local function recipe_index(force, hand_cats)
   local index = {}
   for rname, r in pairs(force.recipes) do
@@ -144,15 +144,15 @@ local function recipe_index(force, hand_cats)
             end
           end
           if net > 0 then
-            local category = prop(r, "category")
+            local categories = recipe_lib.categories(r)
             local k = key_of(kind, name)
             local bucket = index[k]
             if bucket == nil then bucket = {}; index[k] = bucket end
             bucket[#bucket + 1] = {
-              name = rname, item = name, enabled = prop(r, "enabled") == true, category = category,
+              name = rname, item = name, enabled = prop(r, "enabled") == true, categories = categories,
               energy = tonumber(prop(r, "energy")) or 0, ingredients = list,
               yield = max(1, floor(net)),
-              hand = hand_of(category, fluids, hand_cats),
+              hand = hand_of(categories, fluids, hand_cats),
             }
           end
         end
@@ -450,20 +450,20 @@ local function supply_op(args, ctx)
     end
     return c or nil
   end
-  local function makers_of(category)
-    if category == nil then return nil end
-    local c = makers_cache[category]
+  local function makers_of(categories)
+    local k = table.concat(categories, "\n")
+    local c = makers_cache[k]
     if c == nil then
       c = false
       local list = {}
       for ename, cats in pairs(base.cats) do
-        if cats[category] then
+        if recipe_lib.any(categories, cats) then
           for _, m in ipairs(base.by_name[ename]) do list[#list + 1] = { x = m.x, y = m.y, name = m.name } end
         end
       end
       local g = nearest(list, center)
       if g ~= nil then c = { count = g.count, pos = g.pos, dist = g.dist, names = g.names } end
-      makers_cache[category] = c
+      makers_cache[k] = c
     end
     return c or nil
   end
@@ -512,9 +512,9 @@ local function supply_op(args, ctx)
     else
       local crafts = ceil(node.short / info.yield)
       local recipe = {
-        name = info.name, hand = info.hand, category = info.category, yield = info.yield,
+        name = info.name, hand = info.hand, categories = info.categories, yield = info.yield,
         crafts = crafts, time = C.round(info.energy * crafts),
-        makers = makers_of(info.category), ingredients = {},
+        makers = makers_of(info.categories), ingredients = {},
       }
       for i, ing in ipairs(info.ingredients) do
         recipe.ingredients[i] = make(ing.kind, ing.name, ceil(ing.amount * crafts), node, mt.level + 1)

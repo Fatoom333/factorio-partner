@@ -27,6 +27,7 @@ local C = require("scripts.perception.state").common
 local find = require("scripts.perception.find")
 local supply = require("scripts.perception.supply")
 local hand_recipes = require("scripts.perception.recipes")
+local recipe_lib = require("scripts.lib.recipe")
 
 local F = find.lib
 local S = supply.lib
@@ -126,8 +127,8 @@ local function products_of(r)
       local t = p.type or "item"
       if t == "fluid" then fluids = true end
       local rec = { name = p.name, type = t, amount = amount_of(p) }
-      local pr = num(p.probability)
-      if pr ~= nil and pr < 1 then rec.probability = C.round(pr * 1000) / 1000 end
+      local pr = recipe_lib.chance(p)
+      if pr < 1 then rec.probability = C.round(pr * 1000) / 1000 end
       out[#out + 1] = rec
     end
   end
@@ -181,8 +182,8 @@ local function new_ctx(force, body, limit)
     return cx._unlocks
   end
 
-  -- категория → {имя машины…}: не скрытые прототипы машин, чьи crafting_categories её содержат
-  function cx.machines(category)
+  -- категории рецепта → {имя машины…}: не скрытые прототипы машин, чьи crafting_categories содержат одну из них
+  function cx.machines(categories)
     if cx._machines == nil then
       local by_cat = {}
       local types = sorted_keys(F.CRAFTER)
@@ -199,23 +200,32 @@ local function new_ctx(force, body, limit)
           end
         end
       end
-      for _, l in pairs(by_cat) do table.sort(l) end
       cx._machines = by_cat
     end
-    return cx._machines[category] or {}
+    local out, seen = {}, {}
+    for _, cat in ipairs(categories) do
+      for _, ename in ipairs(cx._machines[cat] or {}) do
+        if not seen[ename] then
+          seen[ename] = true
+          out[#out + 1] = ename
+        end
+      end
+    end
+    table.sort(out)
+    return out
   end
 
   -- запись `recipe` контракта; always_unlocks — unlocked_by и у открытого рецепта
   function cx.recipe(r, always_unlocks)
     local rname = prop(r, "name")
-    local category = prop(r, "category")
+    local categories = recipe_lib.categories(r)
     local ingredients, f1 = ingredients_of(r)
     local products, f2 = products_of(r)
     local enabled = prop(r, "enabled") == true
-    local machines = cx.machines(category)
+    local machines = cx.machines(categories)
     local rec = {
-      name = rname, enabled = enabled, category = category,
-      hand = S.hand_of(category, f1 or f2, cx.hand_cats),
+      name = rname, enabled = enabled, categories = categories,
+      hand = S.hand_of(categories, f1 or f2, cx.hand_cats),
       time = C.round(num(prop(r, "energy")) or 0),
       ingredients = ingredients, products = products,
       machines = head(machines, M.MAX_MACHINES), machines_total = #machines,
@@ -282,7 +292,7 @@ local function describe_material(kind, name, proto, cx)
         made[#made + 1] = { r = r, name = rname, main = main }
       end
       if uses(r, kind, name) then
-        used[#used + 1] = { recipe = rname, enabled = prop(r, "enabled") == true, category = prop(r, "category") }
+        used[#used + 1] = { recipe = rname, enabled = prop(r, "enabled") == true, categories = recipe_lib.categories(r) }
       end
     end
   end

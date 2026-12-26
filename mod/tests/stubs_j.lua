@@ -11,8 +11,7 @@
 -- * регистрацию действия connect_entities, если control.lua его ещё не знает;
 -- * прототипы труб, подземной трубы, опор, машин; жидкости;
 -- * поиск по области учитывает bounding_box сущности (машины больше клетки, как в игре);
--- * машины с жидкостными коробками (LuaFluidBox: #, get_pipe_connections, get_filter,
---   get_locked_fluid, fb[i]), опоры, потребители;
+-- * машины с жидкостными коробками (fluids_count, get_fluid и get_fluid_*), опоры, потребители;
 -- * призраки с revive и ghost_prototype; проверка ghost_revive не считает помехой сам призрак.
 local S = require("stubs")
 local C = require("stubs_c")
@@ -203,24 +202,22 @@ function J.setup(opts)
   return W
 end
 
-local function fluidbox(boxes)
-  local fb = {}
-  for i, b in ipairs(boxes) do
-    if b.amount ~= nil or b.content ~= nil then rawset(fb, i, { name = b.content or b.fluid, amount = b.amount or 10 }) end
+local function set_fluids(e, boxes)
+  e.fluids_count = #boxes
+  e.get_fluid = function(i)
+    local b = boxes[i]
+    local name = b.content or (b.amount and b.fluid)
+    return name and { name = name, amount = b.amount or 10 } or nil
   end
-  fb.get_pipe_connections = function(i)
+  e.get_fluid_box_pipe_connections = function(i)
     local out = {}
     for _, t in ipairs(boxes[i].targets or {}) do
       out[#out + 1] = { connection_type = t.type or "normal", target_position = { x = t[1] + 0.5, y = t[2] + 0.5 } }
     end
     return out
   end
-  fb.get_filter = function(i)
-    local f = boxes[i].filter
-    return f and { name = f } or nil
-  end
-  fb.get_locked_fluid = function(i) return boxes[i].fluid end
-  return setmetatable(fb, { __len = function() return #boxes end })
+  e.get_fluid_filter = function(i) return boxes[i].filter and { name = boxes[i].filter } or nil end
+  e.get_fluid_segment_filter = function(i) return boxes[i].fluid and { name = boxes[i].fluid } or nil end
 end
 
 --- Машина size×size с левой верхней клеткой (x, y); boxes = {{targets = {{x, y}, ...}, fluid?,
@@ -232,7 +229,7 @@ function J.machine(x, y, opts)
     name = opts.name or "chemical-plant", position = { x = x + n / 2, y = y + n / 2 }, force = opts.force or "player",
   }
   e.bounding_box = { left_top = { x = x + 0.1, y = y + 0.1 }, right_bottom = { x = x + n - 0.1, y = y + n - 0.1 } }
-  if opts.boxes then e.fluidbox = fluidbox(opts.boxes) end
+  if opts.boxes then set_fluids(e, opts.boxes) end
   for dx = 0, n - 1 do
     for dy = 0, n - 1 do X.blocked[X.key(x + dx, y + dy)] = true end
   end
@@ -242,7 +239,7 @@ end
 --- Стоящая труба своей силы (соединения на все четыре стороны) с жидкостью fluid.
 function J.pipe(x, y, fluid, force)
   local e = S.nauvis.create_entity{ name = "pipe", position = { x = x + 0.5, y = y + 0.5 }, force = force or "player" }
-  e.fluidbox = fluidbox({ { targets = { { x + 1, y }, { x - 1, y }, { x, y + 1 }, { x, y - 1 } }, content = fluid } })
+  set_fluids(e, { { targets = { { x + 1, y }, { x - 1, y }, { x, y + 1 }, { x, y - 1 } }, content = fluid } })
   return e
 end
 

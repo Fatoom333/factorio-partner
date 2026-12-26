@@ -50,7 +50,7 @@ function K.world(opts)
   -- второй рецепт plate: побочный продукт; и скрытый рецепт plate (не показывается)
   U.recipe(w, "plate-from-rock", { rock = 2 }, { category = "smelting",
     products = { { type = "item", name = "dust", amount = 1 },
-                 { type = "item", name = "plate", amount = 1, probability = 0.5 } },
+                 { type = "item", name = "plate", amount = 1, independent_probability = 0.5 } },
     main = { type = "item", name = "dust" } })
   U.recipe(w, "plate-recycle", { widget = 1 }, { hidden = true,
     products = { { type = "item", name = "plate", amount = 3 } } })

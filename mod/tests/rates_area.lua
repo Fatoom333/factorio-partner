@@ -77,7 +77,7 @@ end)
 L.case("ignored_by_productivity, probability, amount_min/max", function()
   local r = L.recipe("weird", 1, {},
     { { type = "item", name = "stone", amount = 2, ignored_by_productivity = 1 },
-      { type = "item", name = "iron-ore", amount_min = 1, amount_max = 3, probability = 0.5 } })
+      { type = "item", name = "iron-ore", amount_min = 1, amount_max = 3, independent_probability = 0.5 } })
   local _, _, h = setup {
     function(f) return L.crafter { force = f, recipe = r, crafting_speed = 1, productivity_bonus = 0.5 } end,
   }

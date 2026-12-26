@@ -29,8 +29,8 @@ local function assembler(pos, input, output)
   local inp = C.inventory{ size = 4, items = input }
   local out = C.inventory{ size = 1, items = output }
   e.inventories = {
-    [defines.inventory.assembling_machine_input] = inp,
-    [defines.inventory.assembling_machine_output] = out,
+    [defines.inventory.crafter_input] = inp,
+    [defines.inventory.crafter_output] = out,
   }
   rawset(e, "get_output_inventory", function() return out end)
   return e, inp, out

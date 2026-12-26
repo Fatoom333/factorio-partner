@@ -628,7 +628,7 @@ function F.setup(opts)
     return e
   end)
   -- рецепт отсыпки открыт (от него зависит, ставит ли «движок» подложку на воде)
-  game.forces.player.recipes["landfill"] = { name = "landfill", enabled = true, category = "crafting" }
+  game.forces.player.recipes["landfill"] = { name = "landfill", enabled = true, categories = { "crafting" } }
   local can_reach = W.h.can_reach_entity
   rawset(W.h, "can_reach_entity", function(e)
     if F.reach_only_openable and e.type ~= "container" and e.type ~= "assembling-machine" and e.type ~= "furnace" then

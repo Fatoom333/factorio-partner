@@ -339,15 +339,15 @@ local RECIPES = {
     main = "iron-gear-wheel", energy = 0.5 },
 }
 
--- Поля LuaRecipe / LuaRecipePrototype 2.0, которые бывают у стаба; чтение любого другого ключа —
+-- Поля LuaRecipe / LuaRecipePrototype, которые бывают у стаба; чтение любого другого ключа —
 -- ошибка, как у настоящего LuaObject («LuaRecipe doesn't contain key …»).
 local RECIPE_KEYS = {
-  name = true, valid = true, object_name = true, enabled = true, hidden = true, category = true,
+  name = true, valid = true, object_name = true, enabled = true, hidden = true, categories = true,
   energy = true, ingredients = true, products = true, prototype = true, force = true,
   localised_name = true, order = true, group = true, subgroup = true, productivity_bonus = true,
 }
 local RECIPE_PROTO_KEYS = {
-  name = true, valid = true, object_name = true, enabled = true, hidden = true, category = true,
+  name = true, valid = true, object_name = true, enabled = true, hidden = true, categories = true,
   energy = true, ingredients = true, products = true, main_product = true,
   hidden_from_player_crafting = true, localised_name = true, order = true, group = true, subgroup = true,
 }
@@ -381,12 +381,12 @@ function C.recipes(force)
     end
     local proto = strict("LuaRecipePrototype", {
       name = r.name, valid = true, object_name = "LuaRecipePrototype", enabled = r.enabled ~= false,
-      hidden = false, category = r.category or "crafting", energy = r.energy, ingredients = ingredients,
+      hidden = false, categories = { r.category or "crafting" }, energy = r.energy, ingredients = ingredients,
       products = products, main_product = main, hidden_from_player_crafting = r.hidden_from_player_crafting or false,
     }, RECIPE_PROTO_KEYS)
     force.recipes[r.name] = strict("LuaRecipe", {
       name = r.name, valid = true, object_name = "LuaRecipe", enabled = r.enabled ~= false, hidden = false,
-      category = r.category or "crafting", energy = r.energy, ingredients = ingredients, products = products,
+      categories = { r.category or "crafting" }, energy = r.energy, ingredients = ingredients, products = products,
       prototype = proto, force = force,
     }, RECIPE_KEYS)
   end

@@ -20,6 +20,7 @@
 -- (до 5 раз, потом stuck); полный инвентарь — событие inventory_full и failed{stuck}.
 local util = require("scripts.core.util")
 local inv = require("scripts.lib.inventory")
+local recipe_lib = require("scripts.lib.recipe")
 
 local perms = require("scripts.core.perms")
 
@@ -144,7 +145,7 @@ local function expected(proto, item)
     if (p.type == nil or p.type == "item") and p.name == item then
       local a = p.amount
       if type(a) ~= "number" then a = ((p.amount_min or 0) + (p.amount_max or p.amount_min or 0)) / 2 end
-      n = n + a * (type(p.probability) == "number" and p.probability or 1)
+      n = n + a * recipe_lib.chance(p)
     end
   end
   return n

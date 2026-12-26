@@ -14,6 +14,7 @@
 local err = require("scripts.core.err")
 local owner = require("scripts.core.owner")
 local vis = require("scripts.core.vis")
+local recipe_lib = require("scripts.lib.recipe")
 
 local M = {}
 
@@ -256,7 +257,7 @@ local function product_amounts(p)
   else
     base = 0
   end
-  local prob = p.probability or 1
+  local prob = recipe_lib.chance(p)
   local expected = base * prob + (p.extra_count_fraction or 0)
   local ignored = math.min(base, p.ignored_by_productivity or 0) * prob
   return expected, math.max(0, expected - ignored)

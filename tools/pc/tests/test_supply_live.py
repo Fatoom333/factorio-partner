@@ -111,7 +111,7 @@ class Model:
             else:
                 rname, hand, category, yld, ingredients = rec
                 crafts = math.ceil(node["short"] / yld)
-                recipe = {"name": rname, "hand": hand, "category": category, "yield": yld, "crafts": crafts,
+                recipe = {"name": rname, "hand": hand, "categories": [category], "yield": yld, "crafts": crafts,
                           "time": crafts * 0.5, "ingredients": []}
                 if category in self.MAKERS:
                     recipe["makers"] = dict(self.MAKERS[category])

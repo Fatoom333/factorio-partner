@@ -2,7 +2,7 @@
 
 **English** | [Русский](README.ru.md)
 
-An AI agent plays a second character in your Factorio 2.0 (Space Age) save: it walks, mines, crafts and builds
+An AI agent plays a second character in your Factorio 2.1 (Space Age) save: it walks, mines, crafts and builds
 by the same rules as a player. You give it orders such as "set up mining on this ore patch" and it works in
 real time while you play. It is an ordinary MCP server, so any MCP-capable agent can drive it; the repository
 also ships richer role files for Claude Code.
@@ -119,7 +119,8 @@ enemy, respawn) run inside the mod, so the agent can "sleep" between events.
   window with buttons.
 
 ## Requirements
-- Factorio 2.0.x (verified on 2.0.77 with Space Age; the mod itself depends only on `base >= 2.0.0`).
+- Factorio 2.1.x (verified on 2.1.25 with Space Age; the mod itself depends only on `base >= 2.1.7`). For
+  Factorio 2.0 use version 0.10.0 of the mod together with the server and roles from the same version.
 - Python 3.11 or newer.
 - An MCP-capable agent (any client that can launch a stdio MCP server). Claude Code gets a richer setup (below).
 - A way to turn on RCON: hosting the save from the main menu (multiplayer host) or a dedicated server.

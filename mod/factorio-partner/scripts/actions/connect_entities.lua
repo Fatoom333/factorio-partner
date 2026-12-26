@@ -327,10 +327,9 @@ local function start_pipe(cn, a, rf, rt, vias, surface, force)
       -- в клетке уже стоит что-то с жидкостью (конец трубы): её коробка — своя
       for _, e in ipairs(surface.find_entities_filtered{ area = { left_top = { x = r.cell.x + 0.05, y = r.cell.y + 0.05 },
           right_bottom = { x = r.cell.x + 0.95, y = r.cell.y + 0.95 } } }) do
-        local n, fb = beltpath.boxes(e)
-        if e.valid and n > 0 then
+        if e.valid and beltpath.boxes(e) > 0 then
           cn.W.allow[e.unit_number] = 1
-          fl = fl or C.box_fluid(fb, 1)
+          fl = fl or C.box_fluid(e, 1)
         end
       end
     end

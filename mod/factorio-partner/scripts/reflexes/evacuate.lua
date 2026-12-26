@@ -211,9 +211,9 @@ local CB_PROPS = {
   "circuit_enable_disable", "circuit_condition", "connect_to_logistic_network", "logistic_condition",
   "circuit_set_filters", "circuit_read_hand_contents", "circuit_hand_read_mode", "circuit_set_stack_size",
   "circuit_stack_control_signal", "read_contents", "read_contents_mode", "circuit_read_resources",
-  "resource_read_mode", "circuit_set_recipe", "circuit_read_contents", "include_in_crafting", "include_fuel",
+  "resource_read_mode", "circuit_set_recipe", "circuit_read_contents", "include_in_crafting", "read_fuel", "set_requests",
   "circuit_read_ingredients", "circuit_read_recipe_finished", "circuit_recipe_finished_signal",
-  "circuit_read_working", "circuit_working_signal", "use_colors", "color_mode", "output_signal",
+  "circuit_read_working", "circuit_working_signal", "use_colors", "color_mode", "output_signal", "input_networks", "output_networks",
 }
 
 -- ------------------------------------------------------------------ состояние
@@ -880,10 +880,8 @@ end
 --- Жидкость внутри (бак, труба, химзавод, насос): при разборе она пропадёт.
 local function has_fluid(e)
   local ok, yes = pcall(function()
-    local fb = e.fluidbox
-    if fb == nil then return false end
-    for i = 1, #fb do
-      local f = fb[i]
+    for i = 1, e.fluids_count do
+      local f = e.get_fluid(i)
       if f ~= nil and (f.amount or 0) > 0 then return true end
     end
     return false

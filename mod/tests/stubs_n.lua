@@ -204,15 +204,15 @@ function X.belt(x, y, direction, name)
   }
 end
 
---- Существующий подземный конвейер; pair — его пара (LuaEntity.neighbours в 2.0).
+--- Существующий подземный конвейер; pair — его пара (LuaEntity.underground_belt_neighbour).
 function X.underground(x, y, direction, kind, pair, name)
   local e = S.nauvis.create_entity{
     name = name or "underground-belt", position = { x = x + 0.5, y = y + 0.5 }, direction = direction, force = "player",
     fields = { belt_to_ground_type = kind, to_be_deconstructed = function() return false end },
   }
   if pair then
-    e.neighbours = pair
-    pair.neighbours = e
+    e.underground_belt_neighbour = pair
+    pair.underground_belt_neighbour = e
   end
   return e
 end

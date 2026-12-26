@@ -31,6 +31,7 @@ local jobs = require("scripts.core.jobs")
 local vis = require("scripts.core.vis")
 local index = require("scripts.core.index")
 local inv = require("scripts.lib.inventory")
+local recipe_lib = require("scripts.lib.recipe")
 local stock = require("scripts.perception.stock")
 local C = require("scripts.reflexes.common")
 
@@ -108,10 +109,10 @@ local function pick_fuel(counts, burner, binv, only)
     if n > 0 and (only == nil or only == name) then
       local p = prototypes.item[name]
       local value = p ~= nil and prop(p, "fuel_value") or nil
-      local cat = p ~= nil and prop(p, "fuel_category") or nil
+      local own = p ~= nil and prop(p, "fuel_categories") or nil
       local strong = type(value) == "number" and value >= M.MIN_FUEL_VALUE
       local here = inside[name] == true
-      if type(value) == "number" and value > 0 and cat ~= nil and (cats == nil or cats[cat])
+      if type(value) == "number" and value > 0 and own ~= nil and (cats == nil or recipe_lib.any(own, cats))
           and (strong or here or only == name) then
         local ok, can = pcall(function() return binv.can_insert{ name = name, count = 1, quality = inv.NORMAL } end)
         if ok and can then

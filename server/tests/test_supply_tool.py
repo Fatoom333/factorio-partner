@@ -40,7 +40,7 @@ PLATE = {"name": "plate", "kind": "item", "need": 20, "have": 0, "short": 20, "n
 SUPPLY_ANSWER = {
     "item": "gear", "count": 10, "surface": "nauvis", "nodes": 2, "hidden": 1,
     "tree": {"name": "gear", "kind": "item", "need": 10, "have": 0, "short": 10,
-             "recipe": {"name": "gear", "hand": True, "category": "crafting", "yield": 1, "crafts": 10,
+             "recipe": {"name": "gear", "hand": True, "categories": ["crafting"], "yield": 1, "crafts": 10,
                         "time": 5, "ingredients": [PLATE]}},
     "summary": {"short": [{"name": "gear", "n": 10}, {"name": "plate", "n": 20}], "raw": {}},
     "warnings": {},

@@ -121,7 +121,7 @@ S.suite("build_layout", {
       S.err(act{ entities = { { name = "iron-chest", dx = 0, dy = 0 } }, tag = "Bad Tag" }, "bad_args")
       S.err(act{ entities = { { name = "iron-chest", dx = 0, dy = 0 } }, blob = "x1" }, "bad_args")
       -- закрытый рецепт — отказ на старте задачи
-      game.forces.player.recipes["iron-gear-wheel"] = { name = "iron-gear-wheel", enabled = false, category = "crafting" }
+      game.forces.player.recipes["iron-gear-wheel"] = { name = "iron-gear-wheel", enabled = false, categories = { "crafting" } }
       local d = F.wait(K.job{ anchor = A, entities = { { name = "assembling-machine-1", dx = 0, dy = 0, recipe = "iron-gear-wheel" } } })
       S.eq(d.code, "bad_args", S.dump(d))
       S.eq(#K.bp_calls, 0)

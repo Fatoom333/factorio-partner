@@ -20,6 +20,7 @@
 -- ошибки пути (path_failed, stuck, not_charted).
 local util = require("scripts.core.util")
 local inv = require("scripts.lib.inventory")
+local recipe_lib = require("scripts.lib.recipe")
 local B = require("scripts.lib.build")
 local G = require("scripts.lib.getitems")
 
@@ -91,7 +92,7 @@ local function why_bad_recipe(h, proto, name)
   if r == nil then return "unknown recipe " .. name end
   if not r.enabled then return "recipe " .. name .. " is not researched" end
   local cats = proto.crafting_categories
-  if type(cats) == "table" and not cats[r.category] then
+  if type(cats) == "table" and not recipe_lib.fits(r, cats) then
     return proto.name .. " cannot craft " .. name
   end
   return nil

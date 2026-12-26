@@ -2,6 +2,7 @@
 -- Контракт: docs/STATE.md «recipes». Перебор force.recipes: enabled, не hidden,
 -- категория ∈ crafting_categories персонажа; значение — get_craftable_count, нули не выводим.
 local C = require("scripts.perception.state").common
+local recipe_lib = require("scripts.lib.recipe")
 
 local M = {}
 
@@ -23,7 +24,7 @@ local function recipes_op(args, ctx)
   local cats = categories(e)
   local out = {}
   for name, r in pairs(e.force.recipes) do
-    if r.enabled and not r.hidden and cats[r.category]
+    if r.enabled and not r.hidden and recipe_lib.fits(r, cats)
       and (filter == nil or string.find(name, filter, 1, true)) then
       local n = e.get_craftable_count(name)
       if type(n) == "number" and n > 0 then out[name] = n end

@@ -1,6 +1,6 @@
 # Протокол мод ↔ сервер (v1)
 
-Главный контракт проекта. Мод `factorio-partner` (Lua, Factorio 2.0.77, Space Age) и
+Главный контракт проекта. Мод `factorio-partner` (Lua, Factorio 2.1, Space Age) и
 MCP-сервер `factorio_partner` (Python) общаются **только** так, как описано здесь.
 Связанные документы: [ACTIONS.md](ACTIONS.md) (действия), [EVENTS.md](EVENTS.md) (события и
 рефлексы), [STATE.md](STATE.md) (операции чтения), [MCP.md](MCP.md) (инструменты агента),

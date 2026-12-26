@@ -27,6 +27,7 @@
 -- отказ owner_forbids или needs_owner_ok. Отложенное в карманах под охрану (reserve.keep_items) не тратится.
 local util = require("scripts.core.util")
 local inv = require("scripts.lib.inventory")
+local recipe_lib = require("scripts.lib.recipe")
 local perms = require("scripts.core.perms")
 local reserve = require("scripts.core.reserve")
 local lines = require("scripts.lib.lines")
@@ -59,9 +60,10 @@ end
 local function amount_of(p)
   local a = p.amount
   if type(a) ~= "number" then a = ((p.amount_min or 0) + (p.amount_max or p.amount_min or 0)) / 2 end
-  local pr = type(p.probability) == "number" and p.probability or 1
-  return a * pr
+  return a * recipe_lib.chance(p)
 end
+
+local SMELTING = { smelting = true } -- категория рецептов печей
 
 local function is_item(p) return p.type == nil or p.type == "item" end
 
@@ -80,7 +82,7 @@ local function hand_hidden(r)
   return ok2 and v == true
 end
 
---- item → [{name, kind="craft"|"smelt", yield, ingr=[{name,amount}], time, category}], ручные
+--- item → [{name, kind="craft"|"smelt", yield, ingr=[{name,amount}], time}], ручные
 --- рецепты раньше плавильных, внутри вида — рецепт с именем предмета первым, остальные по имени.
 local function build_index(h)
   local cats = recipes_p.categories(h)
@@ -88,9 +90,10 @@ local function build_index(h)
   for name, r in pairs(h.force.recipes) do
     if r.enabled and not r.hidden then
       local kind
-      if cats[r.category] then
+      local rc = recipe_lib.categories(r)
+      if recipe_lib.any(rc, cats) then
         if not hand_hidden(r) then kind = "craft" end
-      elseif r.category == "smelting" then
+      elseif recipe_lib.any(rc, SMELTING) then
         kind = "smelt"
       end
       if kind then
@@ -113,8 +116,7 @@ local function build_index(h)
             if y > 0 and (nprod == 1 or mains == pname) then
               local list = idx[pname] or {}
               idx[pname] = list
-              list[#list + 1] = { name = name, kind = kind, yield = y, ingr = ingr, time = r.energy or 0.5,
-                category = r.category }
+              list[#list + 1] = { name = name, kind = kind, yield = y, ingr = ingr, time = r.energy or 0.5 }
             end
           end
         end
@@ -219,7 +221,7 @@ end
 --- задачу дали: тело по дороге уходит копать руду или топливо), без center — вокруг тела.
 --- own_only — только печи помощников (плавка в печах хозяина запрещена или ждёт его разрешения, perm-smelt).
 --- → список по возрастанию расстояния от центра.
-local function free_furnaces(ctx, radius, category, fueled, center, own_only)
+local function free_furnaces(ctx, radius, fueled, center, own_only)
   local h = ctx.entity
   local at = center or util.xy(h.position)
   local out = {}
@@ -227,8 +229,8 @@ local function free_furnaces(ctx, radius, category, fueled, center, own_only)
   for _, e in ipairs(list) do
     if e.valid and inv.charted(h, e.position) and inv.visible(ctx, e.position) then
       local ok, cats = pcall(function() return e.prototype.crafting_categories end)
-      local src, res = inv_of(e, "furnace_source"), inv_of(e, "furnace_result")
-      if ok and type(cats) == "table" and cats[category] and src and res and src.is_empty() and res.is_empty()
+      local src, res = inv_of(e, "crafter_input"), inv_of(e, "crafter_output")
+      if ok and type(cats) == "table" and cats.smelting and src and res and src.is_empty() and res.is_empty()
           and not (e.unit_number ~= nil and reserve.machine_holder(ctx.helper_id, e.unit_number) ~= nil)
           and not foreign_fuel(e, fueled) and not owner_linked(h, e)
           and not (own_only and perms.owner_built(e)) then
@@ -364,13 +366,11 @@ local function can_mine(S, item)
   return false, type(v) == "string" and v or nil
 end
 
-local function furnaces_for(S, category)
-  local f = S.furn[category]
-  if f == nil then
-    f = free_furnaces(S.ctx, S.radius, category, S.fueled, S.origin, S.smelt_block ~= nil)
-    S.furn[category] = f
+local function furnaces_for(S)
+  if S.furn == nil then
+    S.furn = free_furnaces(S.ctx, S.radius, S.fueled, S.origin, S.smelt_block ~= nil)
   end
-  return f
+  return S.furn
 end
 
 local resolve
@@ -385,9 +385,9 @@ local function via(S, item, n, depth, m)
   local crafts = math.ceil(n / rec.yield - 1e-9)
   if m.kind == "smelt" then
     -- печи хозяина при запрете или без его разрешения не берутся, свои печи помощников — всегда
-    local fs = furnaces_for(S, rec.category)
+    local fs = furnaces_for(S)
     if #fs == 0 then
-      if S.smelt_block and #free_furnaces(S.ctx, S.radius, rec.category, S.fueled, S.origin) > 0 then
+      if S.smelt_block and #free_furnaces(S.ctx, S.radius, S.fueled, S.origin) > 0 then
         return S.smelt_block -- есть только печи хозяина: причина = код отказа
       end
       return "no_furnace"
@@ -510,7 +510,7 @@ local function make_plan(g, task, ctx)
   local S = {
     h = h, ctx = ctx, gate = task, idx = idx_of(g, ctx), blocked = g.blocked, reasons = g.reasons, radius = g.radius,
     smelt_block = g.smelt_block, denied = {},
-    mineable = g.mineable, furn = {}, fueled = g.fueled, origin = g.origin, budget = { n = 0, max = M.MAX_CALLS }, choice = {},
+    mineable = g.mineable, fueled = g.fueled, origin = g.origin, budget = { n = 0, max = M.MAX_CALLS }, choice = {},
     pocket = pocket_of(ctx, main, task), stock = {}, collect = {},
     steps = {}, short = {}, visiting = {}, nlog = 0, lt = {}, lk = {}, lo = {},
   }
@@ -583,7 +583,7 @@ smelt.name = "smelt"
 --- t.args = {recipe, item, count (крафтов), yield, time, category, ingredient, amount, radius, fueled, origin}
 function smelt.start(t, ctx)
   local a = t.args
-  local fs = free_furnaces(ctx, a.radius, a.category, a.fueled, a.origin, a.own_only == true)
+  local fs = free_furnaces(ctx, a.radius, a.fueled, a.origin, a.own_only == true)
   local list = {}
   for i = 1, #fs do
     if #list >= M.MAX_FURNACES then break end
@@ -689,8 +689,8 @@ local function tick_load(t, ctx)
 end
 
 local function furnace_state(r, a)
-  local res = inv_of(r.e, "furnace_result")
-  local src = inv_of(r.e, "furnace_source")
+  local res = inv_of(r.e, "crafter_output")
+  local src = inv_of(r.e, "crafter_input")
   local got = res and inv.count(res, a.item) or 0
   local idle = src ~= nil and src.is_empty()
   return got, idle
@@ -731,7 +731,7 @@ local function tick_take(t, ctx)
   if ap ~= true then return ap end
   local h = ctx.entity
   local main = h.get_main_inventory()
-  local res, src = inv_of(r.e, "furnace_result"), inv_of(r.e, "furnace_source")
+  local res, src = inv_of(r.e, "crafter_output"), inv_of(r.e, "crafter_input")
   -- только своя доля: заложено × выход рецепта; чужое в выходе и входе не трогаем
   local share = math.ceil((r.put or 0) / a.amount * a.yield - 1e-9)
   local got = res and math.min(inv.count(res, a.item), share) or 0
@@ -800,7 +800,7 @@ local function start_step(g, task, ctx, step)
     if rec == nil then return inv.failed("not_found", "recipe " .. step.recipe .. " disappeared"), c end
     local ing = rec.ingr[1]
     args = { recipe = step.recipe, item = step.item, count = step.count, yield = step.yield, time = rec.time,
-      category = rec.category, ingredient = ing.name, amount = ing.amount, radius = g.radius, fueled = g.fueled,
+      ingredient = ing.name, amount = ing.amount, radius = g.radius, fueled = g.fueled,
       origin = g.origin, own_only = g.smelt_block ~= nil or nil }
   end
   c.t = new_child(task, ctx, kind, args)

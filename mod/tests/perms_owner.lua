@@ -269,8 +269,8 @@ S.suite("perms_owner", {
       local asm = S.nauvis.create_entity{ name = "assembling-machine-2", position = { x = 10.5, y = 4.5 }, force = "player" }
       local ainp, aout = C.inventory{ size = 4, items = {} }, C.inventory{ size = 1, items = {} }
       asm.inventories = {
-        [defines.inventory.assembling_machine_input] = ainp,
-        [defines.inventory.assembling_machine_output] = aout,
+        [defines.inventory.crafter_input] = ainp,
+        [defines.inventory.crafter_output] = aout,
       }
       rawset(asm, "get_output_inventory", function() return aout end)
       local line = C.chest({ x = 10.5, y = 8.5 }, { [ENGINE] = 50 }, { size = 48 })

@@ -80,7 +80,7 @@ local function prepare(opts)
   local function recipe(name, cat, ingr, product, time)
     local ing, prod = {}, { { type = "item", name = product, amount = 1 } }
     for _, i in ipairs(ingr) do ing[#ing + 1] = { type = "item", name = i[1], amount = i[2] } end
-    R[name] = { name = name, enabled = true, hidden = false, category = cat, energy = time, ingredients = ing,
+    R[name] = { name = name, enabled = true, hidden = false, categories = { cat }, energy = time, ingredients = ing,
       products = prod, valid = true }
   end
   recipe("iron-plate", "smelting", { { "iron-ore", 1 } }, "iron-plate", 3.2)
@@ -320,7 +320,7 @@ S.suite("hands_get_items", {
       for k = 1, 10 do
         for j = 1, 6 do
           local name = "chain" .. k .. "-v" .. j
-          R[name] = { name = name, enabled = true, hidden = false, category = "crafting", energy = 0.5, valid = true,
+          R[name] = { name = name, enabled = true, hidden = false, categories = { "crafting" }, energy = 0.5, valid = true,
             ingredients = { { type = "item", name = "chain" .. (k - 1), amount = 2 } },
             products = { { type = "item", name = "chain" .. k, amount = 1 } } }
         end
@@ -338,7 +338,7 @@ S.suite("hands_get_items", {
       local R = game.forces.player.recipes
       for k = 1, 5 do
         local name = "wide" .. k
-        R[name] = { name = name, enabled = true, hidden = false, category = "crafting", energy = 0.5, valid = true,
+        R[name] = { name = name, enabled = true, hidden = false, categories = { "crafting" }, energy = 0.5, valid = true,
           ingredients = { { type = "item", name = "wide" .. (k - 1), amount = 1 } },
           products = { { type = "item", name = "wide" .. k, amount = 1 } } }
       end
@@ -356,7 +356,7 @@ S.suite("hands_get_items", {
         for k = 1, 6 do
           for j = 1, 4 do
             local name = "chain" .. k .. "-v" .. j
-            R[name] = { name = name, enabled = true, hidden = false, category = "crafting", energy = 0.5, valid = true,
+            R[name] = { name = name, enabled = true, hidden = false, categories = { "crafting" }, energy = 0.5, valid = true,
               ingredients = { { type = "item", name = "chain" .. (k - 1), amount = 2 } },
               products = { { type = "item", name = "chain" .. k, amount = 1 } } }
           end

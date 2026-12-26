@@ -3,7 +3,7 @@
 -- Поиск пути — решатель мода Wuastbude Belt & Pipe Router (scripts/vendor/router/solver.lua, MIT):
 -- A* по состояниям «клетка + направление» с ценой поворотов и подземными участками. Решатель к игре
 -- не обращается: всё, что он знает о мире, он спрашивает у обратных вызовов. Этот файл — те самые
--- вызовы под Factorio 2.0.77 и правила проекта:
+-- вызовы под Factorio 2.1 и правила проекта:
 --   * клетка годна, если там можно поставить ленту: `can_place_entity{build_check_type = manual_ghost}`;
 --   * плитки без опоры обходятся; что «без опоры» — решает маска столкновений плитки против маски
 --     ленты (прототипы игры, имён плиток в коде нет — PROTOCOL §6.12);
@@ -384,11 +384,11 @@ local function box_of(e)
 end
 
 --- Обычные соединения коробки i: {{x, y}} — клетки, к которым они смотрят │ nil (не прочесть).
-function M.box_targets(fb, i)
-  local ok, conns = pcall(function() return fb.get_pipe_connections(i) end)
-  if not ok or type(conns) ~= "table" then return nil end
+function M.box_targets(e, i)
+  local ok, conns = pcall(function() return e.get_fluid_box_pipe_connections(i) end)
+  if not ok then return nil end
   local out = {}
-  for _, c in ipairs(conns) do
+  for _, c in ipairs(conns or {}) do
     local t = c.connection_type
     local tp = c.target_position
     if (t == nil or t == "normal") and type(tp) == "table" then
@@ -398,14 +398,8 @@ function M.box_targets(fb, i)
   return out
 end
 
---- Число жидкостных коробок сущности (0 — нет) и сам LuaFluidBox.
-function M.boxes(e)
-  local fb = pread(e, "fluidbox")
-  if fb == nil then return 0, nil end
-  local ok, n = pcall(function() return #fb end)
-  if not ok or type(n) ~= "number" then return 0, nil end
-  return n, fb
-end
+--- Число жидкостных коробок сущности (0 — нет).
+function M.boxes(e) return pread(e, "fluids_count") or 0 end
 
 --- Клетка трубы запрещена соединением чужой жидкостной коробки соседа? Ответ запоминается.
 function M.fluid_blocked(env, x, y)
@@ -423,9 +417,8 @@ function M.fluid_blocked(env, x, y)
         local boxes = pread(e.ghost_prototype, "fluidbox_prototypes")
         if type(boxes) == "table" and #boxes > 0 and touches(box_of(e), x, y) then v = true end
       else
-        local n, fb = M.boxes(e)
-        for i = 1, n do
-          local targets = M.box_targets(fb, i)
+        for i = 1, M.boxes(e) do
+          local targets = M.box_targets(e, i)
           if targets == nil then
             if touches(box_of(e), x, y) and allow[e.unit_number] ~= i then v = true end
           else
@@ -481,7 +474,7 @@ end
 -- ------------------------------------------------------------------ существующие подземные конвейеры
 
 -- Решатель сети (vendor) читает у сущностей поле `underground_belt_neighbour`, которого в 2.0 нет
--- (пара — `LuaEntity.neighbours`). Поэтому сети отдаются простые таблицы с нужными полями.
+-- (пара — `LuaEntity.underground_belt_neighbour`). Поэтому сети отдаются простые таблицы с нужными полями.
 local function proxy(e, with_pair)
   local ghost = e.type == "entity-ghost"
   local p = e.position
@@ -501,8 +494,8 @@ local function proxy(e, with_pair)
   end
   out.to_be_deconstructed = function() return marked end
   if with_pair and not ghost then
-    local ok3, other = pcall(function() return e.neighbours end)
-    if ok3 and other ~= nil and type(other) ~= "number" and other.valid and other.type == "underground-belt" then
+    local ok3, other = pcall(function() return e.underground_belt_neighbour end)
+    if ok3 and other ~= nil and other.valid and other.type == "underground-belt" then
       out.underground_belt_neighbour = proxy(other, false)
     end
   end

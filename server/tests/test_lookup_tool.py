@@ -34,7 +34,7 @@ async def code_of(coro):
     return ei.value
 
 
-RECIPE = {"name": "plate", "enabled": False, "category": "smelting", "hand": False, "time": 3.2,
+RECIPE = {"name": "plate", "enabled": False, "categories": ["smelting"], "hand": False, "time": 3.2,
           "ingredients": [{"name": "ore", "type": "item", "amount": 1}],
           "products": [{"name": "plate", "type": "item", "amount": 1}],
           "machines": ["smelter"], "machines_total": 1, "unlocked_by": ["t-smelting"]}

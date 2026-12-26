@@ -242,14 +242,12 @@ end
 
 -- ------------------------------------------------------------------ труба: концы у машин
 
---- Жидкость коробки i: фильтр, закреплённая жидкость или то, что в ней сейчас │ nil.
-function M.box_fluid(fb, i)
-  local ok, f = pcall(function() return fb.get_filter(i) end)
-  if ok and type(f) == "table" and type(f.name) == "string" then return f.name end
-  local ok2, locked = pcall(function() return fb.get_locked_fluid(i) end)
-  if ok2 and type(locked) == "string" then return locked end
-  local ok3, c = pcall(function() return fb[i] end)
-  if ok3 and type(c) == "table" and type(c.name) == "string" then return c.name end
+--- Жидкость коробки i: её фильтр, фильтр всей сети труб или то, что в ней сейчас │ nil.
+function M.box_fluid(e, i)
+  for _, read in ipairs({ "get_fluid_filter", "get_fluid_segment_filter", "get_fluid" }) do
+    local ok, f = pcall(function() return e[read](i) end)
+    if ok and f ~= nil then return f.name end
+  end
   return nil
 end
 
@@ -257,18 +255,18 @@ end
 --- подходящей жидкостью, ближайшая к toward. → {x, y, unit, box, fluid?} │ nil, reason
 --- ("fluid_mix" │ "no_free_port" │ "no_fluidbox").
 function M.pipe_port(surface, force, pipe, e, fluid, toward)
-  local n, fb = beltpath.boxes(e)
+  local n = beltpath.boxes(e)
   if n == 0 then return nil, "no_fluidbox" end
   local best, mix
   for i = 1, n do
-    local bf = M.box_fluid(fb, i)
+    local bf = M.box_fluid(e, i)
     if fluid ~= nil and bf ~= nil and bf ~= fluid then
       mix = true
     else
       local W = beltpath.new_world(pipe, nil, "pipe")
       W.allow = { [e.unit_number] = i }
       local env = beltpath.env(W, surface, force)
-      for _, t in ipairs(beltpath.box_targets(fb, i) or {}) do
+      for _, t in ipairs(beltpath.box_targets(e, i) or {}) do
         if beltpath.cell(env, t.x, t.y) > 0 then
           local d = dist(t.x + 0.5, t.y + 0.5, toward.x, toward.y)
           if best == nil or d < best.d or (d == best.d and (t.x < best.x or (t.x == best.x and t.y < best.y))) then

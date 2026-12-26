@@ -52,8 +52,10 @@ end)
 L.case("product_amounts", function()
   local e, p = I.product_amounts { amount = 3 }
   L.eq(e, 3); L.eq(p, 3)
-  e, p = I.product_amounts { amount = 2, probability = 0.25, ignored_by_productivity = 1 }
+  e, p = I.product_amounts { amount = 2, independent_probability = 0.25, ignored_by_productivity = 1 }
   L.near(e, 0.5); L.near(p, 0.25)
+  e = I.product_amounts { amount = 1, independent_probability = 0.5, shared_probability = { min = 0.25, max = 0.75 } }
+  L.eq(e, 0.25, "доля общего броска умножается на свою вероятность")
   e, p = I.product_amounts { amount = 1, ignored_by_productivity = 5 }
   L.eq(e, 1); L.eq(p, 0)
   e, p = I.product_amounts { amount = 0, extra_count_fraction = 0.5 }

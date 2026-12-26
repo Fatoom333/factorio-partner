@@ -33,7 +33,7 @@ do
   G.eq(d.made_by_total, 2, "скрытый рецепт не считается")
   G.eq(K.names(d.made_by, "name"), { "plate", "plate-from-rock" }, "основной продукт — первым")
   local r = d.made_by[1]
-  G.eq({ r.enabled, r.category, r.hand, r.time }, { true, "smelting", false, 3.2 })
+  G.eq({ r.enabled, r.categories, r.hand, r.time }, { true, { "smelting" }, false, 3.2 })
   G.eq(r.ingredients, { { name = "ore", type = "item", amount = 1 } })
   G.eq(r.products, { { name = "plate", type = "item", amount = 1 } })
   G.eq(r.machines, { "big-maker", "smelter" }, "по категории, без скрытых, по имени")
@@ -42,7 +42,7 @@ do
   G.eq(r.hidden, nil)
   G.eq(d.made_by[2].products[2], { name = "plate", type = "item", amount = 1, probability = 0.5 })
   G.eq(d.used_in_total, 3)
-  G.eq(d.used_in[1], { recipe = "board", enabled = true, category = "crafting" })
+  G.eq(d.used_in[1], { recipe = "board", enabled = true, categories = { "crafting" } })
   G.eq(K.names(d.used_in, "recipe"), { "board", "gear", "secret" }, "открытые первыми")
   G.eq(d.used_in[3].enabled, false)
   G.eq(#d.mined_from, 0)

@@ -199,8 +199,8 @@ local function make_defines()
     inventory = {
       fuel = 1, burnt_result = 6, chest = 1, character_main = 1, character_guns = 3,
       character_ammo = 4, character_armor = 5, character_vehicle = 7, character_trash = 8,
-      character_corpse = 1, item_main = 1, furnace_source = 2, furnace_result = 3,
-      assembling_machine_input = 2, assembling_machine_output = 3, roboport_robot = 1,
+      character_corpse = 1, item_main = 1, crafter_input = 2, crafter_output = 3,
+      roboport_robot = 1,
       roboport_material = 2, car_trunk = 2, spider_trunk = 2,
     },
     build_check_type = {

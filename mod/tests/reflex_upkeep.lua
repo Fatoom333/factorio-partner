@@ -8,9 +8,9 @@ local FUEL = { coal = 4000000, wood = 2000000, ["solid-fuel"] = 12000000 }
 local function setup(items)
   local W = C.setup()
   for name, value in pairs(FUEL) do
-    prototypes.item[name] = { name = name, type = "item", stack_size = 50, fuel_value = value, fuel_category = "chemical" }
+    prototypes.item[name] = { name = name, type = "item", stack_size = 50, fuel_value = value, fuel_categories = { "chemical" } }
   end
-  prototypes.item["nuclear-fuel"] = { name = "nuclear-fuel", type = "item", stack_size = 1, fuel_value = 1e9, fuel_category = "nuclear" }
+  prototypes.item["nuclear-fuel"] = { name = "nuclear-fuel", type = "item", stack_size = 1, fuel_value = 1e9, fuel_categories = { "nuclear" } }
   prototypes.item["automation-science-pack"] = { name = "automation-science-pack", type = "tool", stack_size = 200 }
   prototypes.item["logistic-science-pack"] = { name = "logistic-science-pack", type = "tool", stack_size = 200 }
   prototypes.entity["stone-furnace"] = { name = "stone-furnace", type = "furnace" }
@@ -26,7 +26,7 @@ local function fuel_inventory(n)
   local binv = C.inventory{ size = 1, items = n and n > 0 and { coal = n } or {} }
   rawset(binv, "can_insert", function(st)
     local p = prototypes.item[st.name]
-    return p ~= nil and p.fuel_category == "chemical" and binv.get_item_count() < 50
+    return p ~= nil and p.fuel_categories[1] == "chemical" and binv.get_item_count() < 50
   end)
   return binv
 end

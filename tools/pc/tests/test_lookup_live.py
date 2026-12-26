@@ -21,7 +21,7 @@ def load():
 
 def recipe(name, enabled=True, category="crafting", hand=True, ingredients=None, products=None,
            machines=("maker",), unlocked_by=None):
-    r = {"name": name, "enabled": enabled, "category": category, "hand": hand, "time": 0.5,
+    r = {"name": name, "enabled": enabled, "categories": [category], "hand": hand, "time": 0.5,
          "ingredients": ingredients or {}, "products": products or [{"name": name, "type": "item", "amount": 1}],
          "machines": list(machines) or {}, "machines_total": len(machines)}
     if unlocked_by is not None:
@@ -100,7 +100,7 @@ class Model:
             if k == "item" and name in self.ITEMS:
                 it = self.ITEMS[name]
                 made = [self.recipe_of(r, False) for r in it["made_by"]]
-                used = [{"recipe": r, "enabled": self.RECIPES[r]["enabled"], "category": self.RECIPES[r]["category"]}
+                used = [{"recipe": r, "enabled": self.RECIPES[r]["enabled"], "categories": self.RECIPES[r]["categories"]}
                         for r in it["used_in"]]
                 d = {"kind": "item", "name": name, "type": "item", "stack_size": it["stack_size"],
                      "made_by": made[:limit] or {}, "made_by_total": len(made),

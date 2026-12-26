@@ -147,8 +147,8 @@
   (`nominal:true`, машина может простаивать), **в минуту**:
   - циклов/мин = `crafting_speed / recipe.energy × 60` (`crafting_speed` в 2.0 уже с модулями и
     маяками); `in` = ингредиенты × циклы (**без** продуктивности); `out` = Σ (ожидаемое количество с
-    `probability`, `amount_min/max`, `extra_count_fraction` + часть сверх `ignored_by_productivity`
-    × `productivity_bonus`) × циклы; бонус ограничен `maximum_productivity` рецепта (по умолчанию 3,
+    вероятностью (`independent_probability` × доля `shared_probability`), `amount_min/max`,
+    `extra_count_fraction` + часть сверх `ignored_by_productivity` × `productivity_bonus`) × циклы; бонус ограничен `maximum_productivity` рецепта (по умолчанию 3,
     т.е. +300 %);
   - буры: `mining_speed × (1 + speed_bonus) / mining_time × 60` по `mining_target`; жидкость
     `required_fluid` — `fluid_amount / 10` на цикл; бесконечные ресурсы × `amount / normal_resource_amount`;
@@ -298,7 +298,7 @@ resource?, note?}`:
   (включая побочные): `{count, pos, dist, names:{[имя]=n}, recipe, out:int}` — ближайшая группа и
   сколько готового лежит в выходах её машин (`out`; его можно забрать `extract`). Буры здесь не
   считаются — они в `resource.drills`.
-- `recipe` — как это делается, если узел раскрыт: `{name, hand:bool, category, yield:int,
+- `recipe` — как это делается, если узел раскрыт: `{name, hand:bool, categories:[…], yield:int,
   crafts:int, time:number, makers?, ingredients:[node…]}`.
   - Выбор рецепта: открытый у силы (`enabled`), не скрытый, с чистой прибавкой предмета, где предмет —
     основной продукт; из нескольких — тот, что уже стоит в машинах базы, иначе доступный руками, иначе
@@ -370,9 +370,9 @@ resource?, note?}`:
 `detail.suggest`.
 
 **Предмет или жидкость** → `{kind, name, type, stack_size?, place_result?, fuel_value?,
-made_by:[recipe…], made_by_total, used_in:[{recipe, enabled, category}], used_in_total,
+made_by:[recipe…], made_by_total, used_in:[{recipe, enabled, categories}], used_in_total,
 mined_from:[{resource, required_fluid?, amount?}], researched_any:bool}`:
-- `recipe` = `{name, enabled, hidden?, category, hand:bool, time, ingredients:[{name, type, amount}],
+- `recipe` = `{name, enabled, hidden?, categories:[…], hand:bool, time, ingredients:[{name, type, amount}],
   products:[{name, type, amount, probability?}], machines:[имя…] (≤ 10, все не скрытые прототипы машин
   игры, чьи crafting_categories содержат категорию), machines_total, unlocked_by?:[имя технологии…]
   (≤ 5, только если рецепт не открыт)}`; `hand` — как у `supply`.

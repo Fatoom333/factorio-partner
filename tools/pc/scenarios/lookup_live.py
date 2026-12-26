@@ -105,7 +105,7 @@ def check_recipe(r, what, always_unlocks=False):
     need(isinstance(r, dict) and is_name(r.get("name")), f"{what}: {short_of(r)}")
     name = r["name"]
     need(isinstance(r.get("enabled"), bool), f"{name}.enabled={r.get('enabled')!r}")
-    need(isinstance(r.get("category"), str), f"{name}.category={r.get('category')!r}")
+    need(isinstance(r.get("categories"), list) and r["categories"], f"{name}.categories={r.get('categories')!r}")
     need(isinstance(r.get("hand"), bool), f"{name}.hand={r.get('hand')!r}")
     need(is_num(r.get("time")) and r["time"] >= 0, f"{name}.time={r.get('time')!r}")
     need(r.get("hidden", True) is True, f"{name}.hidden={r.get('hidden')!r} (только true или нет поля)")
@@ -143,7 +143,7 @@ def check_item(d, name, kind="item", limit=DEFAULT_LIMIT):
         need(any(p["name"] == name for p in as_list(r["products"])), f"made_by {r['name']}: среди продуктов нет {name}")
     for u in used:
         need(isinstance(u, dict) and is_name(u.get("recipe")) and isinstance(u.get("enabled"), bool)
-             and isinstance(u.get("category"), str), f"used_in: {short_of(u)}")
+             and isinstance(u.get("categories"), list), f"used_in: {short_of(u)}")
     for m in mined:
         need(isinstance(m, dict) and is_name(m.get("resource")), f"mined_from: {short_of(m)}")
         if "required_fluid" in m:

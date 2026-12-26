@@ -172,8 +172,8 @@ S.suite("hands_transfer", {
   { "insert: предмет с данными в машину без главного инвентаря — bad_args", function()
       local W = C.setup{ items = { { name = "power-armor-mk2", count = 1, data = "grid-1" } } }
       local asm = S.nauvis.create_entity{ name = "assembling-machine-1", position = { x = 3.5, y = 0.5 }, force = "player" }
-      asm.inventories = { [defines.inventory.assembling_machine_output or 3] = C.inventory{ size = 1 } }
-      rawset(asm, "get_output_inventory", function() return asm.inventories[defines.inventory.assembling_machine_output or 3] end)
+      asm.inventories = { [defines.inventory.crafter_output or 3] = C.inventory{ size = 1 } }
+      rawset(asm, "get_output_inventory", function() return asm.inventories[defines.inventory.crafter_output or 3] end)
       local d = C.wait(job_of("insert", { target = { unit_number = asm.unit_number }, items = { ["power-armor-mk2"] = 1 } }))
       S.eq(d.code, "bad_args")
       S.eq(C.counts(W.main), { ["power-armor-mk2"] = 1 })

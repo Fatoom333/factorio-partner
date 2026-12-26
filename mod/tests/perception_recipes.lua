@@ -7,12 +7,12 @@ do
     craftable = { ["iron-gear-wheel"] = 20, pipe = 40, ["electronic-circuit"] = 0, ["steel-plate"] = 5,
                   ["hidden-thing"] = 3, ["locked"] = 2 } })
   w.force.recipes = {
-    ["iron-gear-wheel"] = { enabled = true, hidden = false, category = "crafting" },
-    pipe = { enabled = true, hidden = false, category = "crafting" },
-    ["electronic-circuit"] = { enabled = true, hidden = false, category = "crafting" },
-    ["steel-plate"] = { enabled = true, hidden = false, category = "smelting" },   -- не руками
-    ["hidden-thing"] = { enabled = true, hidden = true, category = "crafting" },
-    ["locked"] = { enabled = false, hidden = false, category = "crafting" },
+    ["iron-gear-wheel"] = { enabled = true, hidden = false, categories = { "crafting" } },
+    pipe = { enabled = true, hidden = false, categories = { "crafting" } },
+    ["electronic-circuit"] = { enabled = true, hidden = false, categories = { "crafting" } },
+    ["steel-plate"] = { enabled = true, hidden = false, categories = { "smelting" } },   -- не руками
+    ["hidden-thing"] = { enabled = true, hidden = true, categories = { "crafting" } },
+    ["locked"] = { enabled = false, hidden = false, categories = { "crafting" } },
   }
   local R = require("scripts.perception.recipes")
   local d = R.ops.recipes({}, ctx)

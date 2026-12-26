@@ -34,7 +34,7 @@ function U.recipe(w, name, ingredients, o)
   end
   local r = {
     name = name, enabled = o.enabled ~= false, hidden = o.hidden or false,
-    category = o.category or "crafting", energy = o.energy or 1,
+    categories = o.categories or { o.category or "crafting" }, energy = o.energy or 1,
     ingredients = list,
     products = o.products or { { type = "item", name = name, amount = o.yield or 1 } },
     prototype = { main_product = o.main },

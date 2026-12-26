@@ -16,6 +16,7 @@ local inv = require("scripts.lib.inventory")
 local bgcraft = require("scripts.core.bgcraft")
 local registry = require("scripts.core.registry")
 local util = require("scripts.core.util")
+local recipe_lib = require("scripts.lib.recipe")
 
 local M = {}
 M.name = "craft"
@@ -56,15 +57,16 @@ function M.start(task, ctx)
   local recipe = h.force.recipes[a.recipe]
   if recipe == nil then return inv.failed("bad_args", "args.recipe: unknown recipe " .. a.recipe) end
   if not recipe.enabled then return inv.failed("bad_args", "args.recipe: recipe " .. a.recipe .. " is not researched") end
-  -- hidden/enabled/category — у LuaRecipe (своя сила); hidden_from_player_crafting и
+  -- hidden/enabled/categories — у LuaRecipe (своя сила); hidden_from_player_crafting и
   -- main_product — только у прототипа (LuaRecipePrototype)
   local rp = recipe.prototype
   if recipe.hidden or (rp and rp.hidden_from_player_crafting) then
     return inv.failed("bad_args", "args.recipe: " .. a.recipe .. " cannot be crafted by hand")
   end
   local cats = h.prototype.crafting_categories
-  if type(cats) == "table" and not cats[recipe.category] then
-    return inv.failed("bad_args", "args.recipe: category " .. tostring(recipe.category) .. " is not hand-craftable")
+  if type(cats) == "table" and not recipe_lib.fits(recipe, cats) then
+    return inv.failed("bad_args", "args.recipe: category " .. table.concat(recipe_lib.categories(recipe), ", ")
+      .. " is not hand-craftable")
   end
   local product, amount = main_product(recipe, rp)
   if product == nil then return inv.failed("bad_args", "args.recipe: recipe has no item product") end
